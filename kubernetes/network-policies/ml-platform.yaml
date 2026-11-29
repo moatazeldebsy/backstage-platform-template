@@ -1,0 +1,86 @@
+# Default-deny ingress for the ml-platform namespace (AI Gateway, LiteLLM and
+# its Postgres, MLflow, Langfuse, Ollama, Argo workflow pods).
+#
+# LiteLLM's admin API and the gateway hold the platform's model credentials,
+# and the gateway has no inbound auth yet, so reachability is the only control
+# on who can spend. Only these callers get in:
+#   - pods in ml-platform itself (gateway -> LiteLLM -> Postgres, workflow pods
+#     -> MLflow/Langfuse)
+#   - ingress-nginx / kube-system: the *.idp.local UIs, and Backstage on local,
+#     which runs in Docker Compose and reaches the cluster only through ingress
+#   - monitoring: Prometheus scrapes
+#   - kagent: agents' model and MCP calls go to the gateway (3000); the
+#     optional Ollama ModelConfig calls Ollama directly (11434)
+#   - backstage: Backstage on AWS runs in-cluster and calls LiteLLM (4000:
+#     virtual keys, spend), MLflow (5000) and Langfuse (3000)
+#   - workload namespaces: apps scaffolded from llm-app-langfuse and
+#     langgraph-agent call the gateway and Langfuse, both on 3000.
+#     LiteLLM (4000) and its Postgres are not reachable from them.
+#
+# Applied by scripts/bootstrap-ai.sh on both targets. On EKS it is accepted but
+# not enforced until the VPC CNI's network-policy agent is enabled (see
+# docs/security.md -> Network policies).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: ml-platform
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kagent
+      ports:
+        - protocol: TCP
+          port: 3000
+        - protocol: TCP
+          port: 11434
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: backstage
+      ports:
+        - protocol: TCP
+          port: 3000
+        - protocol: TCP
+          port: 4000
+        - protocol: TCP
+          port: 5000
+    # Workload namespaces: the shared services* namespaces by name, and team
+    # namespaces created by the team-namespace template (managed-by label).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services-dev
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services-staging
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services-prod
+        - namespaceSelector:
+            matchLabels:
+              managed-by: idp-backstage
+      ports:
+        - protocol: TCP
+          port: 3000

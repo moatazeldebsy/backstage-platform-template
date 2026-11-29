@@ -167,6 +167,35 @@ This is not a transparent change. The Backstage URL moves from the ALB hostname 
 
 Schedule it as a maintenance window rather than a routine deploy.
 
+## Network policies
+
+Ingress to the workload and AI namespaces is default-deny, with explicit allows:
+
+| Manifest | Namespaces | Who may connect |
+|---|---|---|
+| `kubernetes/network-policies/default-deny.yaml` | `services`, `services-dev`, `-staging`, `-prod` | same namespace; ingress-nginx/kube-system; Prometheus on 8080; `kagent` and `ml-platform` on the MCP ports 3001–3010 |
+| `kubernetes/network-policies/kagent.yaml` | `kagent` | same namespace; ingress-nginx/kube-system; monitoring. From other namespaces, **only the kagent UI and controller pods** are reachable: `backstage` on 8080/8083, and `services`, `services-dev` (agent-event-router) and `ml-platform` (eval workflow) on 8080. No pod outside `kagent` can call an agent directly |
+| `kubernetes/network-policies/ml-platform.yaml` | `ml-platform` | same namespace; ingress-nginx/kube-system; monitoring; `kagent` on 3000 (gateway) and 11434 (Ollama); `backstage` on 3000/4000/5000 (Langfuse, LiteLLM, MLflow); workload namespaces (`services*`, and team namespaces labelled `managed-by=idp-backstage`) on 3000 only. LiteLLM's admin API and its Postgres aren't reachable from workloads |
+
+The agents trust identity headers (`X-Backstage-User`) and the gateway has no
+inbound auth yet, so for those two, reachability is the control. `bootstrap-ai.sh`
+applies the kagent and ml-platform policies as its last step, and `bootstrap-local.sh`
+and `bootstrap.sh` apply `default-deny.yaml`.
+
+**Adding a caller:** a new component that calls an agent, the gateway, LiteLLM,
+MLflow or Langfuse from another namespace needs an allow rule in the matching
+file. Without one the call times out, and nothing logs a denial.
+
+**Enforcement differs by target.**
+
+- **Kind (kindnetd) enforces** these policies. A pod in `default` can't reach an agent or LiteLLM.
+- **EKS doesn't enforce any of them yet.** The VPC CNI's network-policy agent is off (`terraform/eks.tf`, `vpc-cni` addon, no `enableNetworkPolicy`), so on AWS every policy here is accepted and ignored.
+
+Turning enforcement on is a separate change that needs an AWS verification window, because two things must land together:
+
+- `enableNetworkPolicy: "true"` in the `vpc-cni` addon's `configuration_values`.
+- An allow rule for ALB traffic. The ALBs use `target-type: ip`, so their traffic arrives from VPC subnet addresses, not from a namespace, and `namespaceSelector` rules don't match it. Without an `ipBlock` for the VPC CIDR, enforcement would cut off `hello-service`, Backstage and the AI UIs behind the shared ALB.
+
 ## Local-only relaxations
 
 These exist to make the developer-loop experience usable on Kind/Rancher Desktop and **must not** be ported to a production cluster:

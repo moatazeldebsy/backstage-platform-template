@@ -10,6 +10,16 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **NetworkPolicies for `kagent` and `ml-platform`.** Any pod in the cluster
+  could call an agent, which trusts its identity headers, or the AI gateway and
+  LiteLLM, which hold the model credentials and have no inbound auth. Both
+  namespaces are now default-deny ingress with explicit allows (see
+  `docs/security.md` → Network policies). Outside `kagent`, only the kagent UI and
+  controller are reachable, and workloads reach `ml-platform` only on port 3000
+  (gateway, Langfuse). `bootstrap-ai.sh` applies them, and CI now runs kubeconform
+  on `kubernetes/network-policies/`. EKS doesn't enforce NetworkPolicies yet,
+  because the VPC CNI policy agent is off. That's documented, and enabling it is
+  a separate change.
 - **Mobilewright mobile test-suite template.** `mobilewright-mobile-suite`
   scaffolds a [Mobilewright](https://mobilewright.dev) suite (Playwright-style
   TypeScript for iOS and Android) as a new repo or a PR on an existing one. The

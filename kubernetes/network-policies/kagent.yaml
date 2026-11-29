@@ -1,0 +1,88 @@
+# Default-deny ingress for the kagent namespace (agents, controller, UI, tools).
+#
+# The agents trust the identity headers they are given (X-Backstage-User,
+# forwarded by KAgent) and run tools on the caller's behalf, so "any pod in the
+# cluster can POST to an agent" is not acceptable. Only these callers get in:
+#   - pods in kagent itself (controller <-> agents <-> UI <-> tools <-> Postgres)
+#   - ingress-nginx / kube-system: the kagent.idp.local UI, the agent ingresses,
+#     and Backstage on local, which runs in Docker Compose and reaches the
+#     cluster only through the ingress
+#   - monitoring: Prometheus scrapes (ServiceMonitor kagent-services)
+#
+# Callers in other namespaces reach only the kagent UI and controller pods,
+# never an agent directly (second policy below):
+#   - backstage: Backstage on AWS runs in-cluster and calls the UI's A2A proxy
+#     (8080) and the controller API (8083)
+#   - services / services-dev: agent-event-router forwards webhooks to agents
+#     through kagent-ui
+#   - ml-platform: the llm-eval-pipeline Argo workflow calls agents through
+#     kagent-ui
+#
+# Applied by scripts/bootstrap-ai.sh on both targets. On EKS it is accepted but
+# not enforced until the VPC CNI's network-policy agent is enabled (see
+# docs/security.md -> Network policies).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: kagent
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+---
+# The kagent chart's own selector labels (Deployment selectors are immutable,
+# so these can't drift under a running install).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ui-and-controller-callers
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kagent
+      app.kubernetes.io/instance: kagent
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [ui, controller]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: backstage
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8083
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services-dev
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ml-platform
+      ports:
+        - protocol: TCP
+          port: 8080
