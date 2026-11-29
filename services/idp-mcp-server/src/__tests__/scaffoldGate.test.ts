@@ -122,11 +122,46 @@ describe('scaffold_service approval gate', () => {
     const enriched = { ...VALUES, repoUrl: (await import('../utils.js')).normalizeRepoUrl({ ...VALUES }) };
     routeFetch({
       'GET /approvals/appr-1': () => makeResponse({ status: 'approved', action: 'scaffold_service', target: 'default/s3-bucket-crossplane', context: { values: enriched } }),
+      'POST /approvals/appr-1/consume': () => makeResponse({ id: 'appr-1', status: 'approved', consumed_by: 'provisioning-agent' }),
       ...scaffolderRoutes,
     });
     const res = await callScaffold(mod, { template_ref: TEMPLATE, values: VALUES, approval_id: 'appr-1' });
     expect(res.task_id).toBe('task-1');
     expect(calledUrls().some(u => u.includes('/policy/check'))).toBe(false);
+    // Consumed before the scaffolder task is created, so it can't authorise a repeat.
+    const urls = calledUrls();
+    const consumeAt = urls.findIndex(u => u === `POST ${APPROVALS}/approvals/appr-1/consume`);
+    expect(consumeAt).toBeGreaterThan(-1);
+    expect(consumeAt).toBeLessThan(urls.findIndex(u => u.startsWith('POST') && u.includes('/api/scaffolder/v2/tasks')));
+    const consumeBody = JSON.parse((fetchMock().mock.calls[consumeAt][1] as { body: string }).body);
+    expect(consumeBody).toEqual({ action: 'scaffold_service', target: 'default/s3-bucket-crossplane', consumed_by: 'provisioning-agent' });
+  });
+
+  it('refuses an approval that was already used, without trying to consume it again', async () => {
+    const mod = await load();
+    const enriched = { ...VALUES, repoUrl: (await import('../utils.js')).normalizeRepoUrl({ ...VALUES }) };
+    routeFetch({
+      'GET /approvals/appr-1': () => makeResponse({ status: 'approved', action: 'scaffold_service', target: 'default/s3-bucket-crossplane', context: { values: enriched }, consumed_at: '2026-11-29T10:00:00Z' }),
+      ...scaffolderRoutes,
+    });
+    const res = await callScaffold(mod, { template_ref: TEMPLATE, values: VALUES, approval_id: 'appr-1' });
+    expect(res.error).toBe('approval_not_valid');
+    expect(String(res.message)).toContain('already been used');
+    expect(calledUrls().some(u => u.includes('/consume') || u.includes('/api/scaffolder/'))).toBe(false);
+  });
+
+  it('refuses when a concurrent call consumed the approval first', async () => {
+    const mod = await load();
+    const enriched = { ...VALUES, repoUrl: (await import('../utils.js')).normalizeRepoUrl({ ...VALUES }) };
+    routeFetch({
+      'GET /approvals/appr-1': () => makeResponse({ status: 'approved', action: 'scaffold_service', target: 'default/s3-bucket-crossplane', context: { values: enriched } }),
+      'POST /approvals/appr-1/consume': () => makeResponse({ error: "approval can't be used: already_used", reason: 'already_used' }, 409),
+      ...scaffolderRoutes,
+    });
+    const res = await callScaffold(mod, { template_ref: TEMPLATE, values: VALUES, approval_id: 'appr-1' });
+    expect(res.error).toBe('approval_not_valid');
+    expect(String(res.message)).toContain('already been used');
+    expect(calledUrls().some(u => u.includes('/api/scaffolder/v2/tasks'))).toBe(false);
   });
 
   it.each<[string, Record<string, unknown> | 'FORGED' | null, string]>([

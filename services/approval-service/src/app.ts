@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'crypto';
 import { register } from 'prom-client';
 import { checkPolicy } from './policy.js';
 import {
-  createApproval, getApproval, listApprovals, decideApproval, initSchema,
+  createApproval, getApproval, listApprovals, decideApproval, consumeApproval, initSchema,
   grantConsent, revokeConsent, checkConsent, listConsentGrants,
 } from './store.js';
 
@@ -163,6 +163,35 @@ export function createApp(opts: { deciderToken?: string } = {}): Express {
     }
     auditLog({ event: 'approval_decided', approval_id: updated.id, decision, decided_by });
     res.json(updated);
+  });
+
+  // POST /approvals/:id/consume { action, target, consumed_by } -> use an approval once.
+  // The gates in the MCP servers call this right before they act, so an approval
+  // authorises one action, not every identical repeat. Unauthenticated like
+  // POST /approvals: the worst a caller can do is burn an approval, which never
+  // grants anything.
+  app.post('/approvals/:id/consume', async (req, res) => {
+    const { action, target, consumed_by } = req.body as { action?: string; target?: string; consumed_by?: string };
+    if (!action || !target || !consumed_by) {
+      res.status(400).json({ error: 'action, target, and consumed_by are required' });
+      return;
+    }
+    const consumed = await consumeApproval(req.params.id, action, target, consumed_by);
+    if (consumed) {
+      auditLog({ event: 'approval_consumed', approval_id: consumed.id, action, target, consumed_by });
+      res.json(consumed);
+      return;
+    }
+    const existing = await getApproval(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'approval not found' });
+      return;
+    }
+    const reason = existing.consumed_at ? 'already_used'
+      : existing.action !== action || existing.target !== target ? 'mismatch'
+      : 'not_approved';
+    auditLog({ event: 'approval_consume_refused', approval_id: existing.id, action, target, consumed_by, reason });
+    res.status(409).json({ error: `approval can't be used: ${reason}`, reason });
   });
 
   // ── Consent grants (Phase 4b — docs/agent-approvals.md) ──────────────────

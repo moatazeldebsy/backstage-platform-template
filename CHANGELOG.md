@@ -142,6 +142,14 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Agent approvals are single-use.** The approval gates checked only that an
+  approval was `approved` for the same action and target, so one approved
+  `sync_app my-app` allowed any number of syncs, and the same held for
+  `approve_pr` and `scaffold_service`. Each gate now consumes the approval
+  through approval-service's new `POST /approvals/:id/consume`, an atomic
+  conditional UPDATE, right before it acts. A reused approval is refused with
+  "has already been used" and audited. A retry after a failed action needs a new
+  approval.
 - **The LLM eval gate fails closed.** `eval.yml` and the `deepeval-llm-eval-suite`
   skeleton workflows used to pass when `ANTHROPIC_API_KEY` was missing, so a green
   check didn't mean anything had been evaluated. A missing key now fails the job.

@@ -42,6 +42,8 @@ The `agent_approvals` table lives on the **existing Backstage Postgres** — RDS
 
 Beyond "is it approved", `requireApproval()` rejects a mismatched `action`/`target` pair — an approval issued for `sync_app` on `dev-hello-service` cannot be replayed against `prod-payments-api`. Without that check the gate would be a rubber stamp.
 
+**Approvals are single-use.** Right before acting, every gate (`requireApproval()` in argocd-mcp-server and github-mcp-server, and `scaffold_service` in idp-mcp-server) calls `POST /approvals/:id/consume`. approval-service marks the approval used in one conditional `UPDATE`, which matches only if the approval is approved, unused, and for this exact action and target. So one human decision authorises one action. A second call with the same `approval_id`, including a concurrent one, gets 409 and is refused with "has already been used". A retry after a failed action needs a new approval too, because the approval is consumed before the action runs. That's on purpose: a failed sync or scaffold should go back to a human.
+
 ### Scaffolding through an agent
 
 `scaffold_service` runs any golden-path template, including the ones that create AWS resources, ECR repos with IAM roles, namespaces and clusters, so it is gated too. The target is the template's `namespace/name`, lower-cased (`default/s3-bucket-crossplane`), so a same-named template registered in another catalog namespace can't match an auto-approve rule. The flow differs from `sync_app` in one way: **`scaffold_service` files the approval request itself**, so the agent can't describe the request differently from what will run.
@@ -102,6 +104,7 @@ Base URL: `http://approval-service.idp.local` (local) · `http://approval-servic
 | `GET` | `/approvals` | `?status=pending` | `{total, approvals[]}` (unfiltered: last 100) |
 | `GET` | `/approvals/:id` | — | the approval, or 404 |
 | `POST` | `/approvals/:id/decide` | `{decision: approved\|denied, decided_by}` | the updated approval; 409 if already decided; 403 if `decided_by` is the requester approving their own request |
+| `POST` | `/approvals/:id/consume` | `{action, target, consumed_by}` | the approval, now with `consumed_at`/`consumed_by`; 409 `{reason: already_used\|mismatch\|not_approved}`; 404 if unknown. Called by the gates, not by people |
 | `GET` | `/healthz` · `/ready` · `/metrics` | — | health, readiness, Prometheus metrics |
 
 ### Decider token
@@ -126,7 +129,7 @@ DECIDER_TOKEN=$(kubectl get secret approval-service-auth -n services-dev -o json
 
 ### Audit log
 
-`approval-service` emits `[AUDIT]` JSON lines for `approval_requested`, `approval_auto_approved`, and `approval_decided`, each carrying `approval_id`; gated tools' own `[AUDIT]` entries carry the `approval_id` they were given. Together they reconstruct who authorised what, when, and on whose behalf.
+`approval-service` emits `[AUDIT]` JSON lines for `approval_requested`, `approval_auto_approved`, `approval_decided`, `approval_consumed` and `approval_consume_refused`, each carrying `approval_id`; gated tools' own `[AUDIT]` entries carry the `approval_id` they were given. Together they reconstruct who authorised what, when, and on whose behalf.
 
 ```bash
 kubectl logs -n services-dev deployment/approval-service | grep AUDIT
@@ -182,6 +185,7 @@ Cases worth asserting, because each is a different failure mode:
 | `sync_app` real call, no `approval_id` | rejected: "Approval required for …" |
 | replaying an approval on a different app | rejected: "requested for a different action/target" |
 | retry after a **denial** | rejected: "is not approved (status: denied)" |
+| reusing an approval that already ran | rejected: "has already been used" |
 
 ---
 

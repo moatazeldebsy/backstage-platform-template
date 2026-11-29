@@ -177,12 +177,25 @@ export async function gateScaffold(opts: {
   if (approvalId) {
     const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}`);
     if (!res.ok) throw new Error(`Could not verify approval ${approvalId}: HTTP ${res.status}`);
-    const approval = await res.json() as { status: string; action: string; target: string; context?: { values?: Record<string, unknown> } };
+    const approval = await res.json() as { status: string; action: string; target: string; context?: { values?: Record<string, unknown> }; consumed_at?: string | null };
+    const used = `it has already been used (approvals are single-use: call ${action} again without approval_id to request a new one)`;
     let problem = '';
     if (approval.action !== action || approval.target !== target) problem = 'it was requested for a different action or template';
     // Hash the values the approver was shown, not a stored hash, so what was displayed is what runs.
     else if (!approval.context?.values || valuesSha256(approval.context.values) !== hash) problem = 'the values differ from the ones that were approved';
     else if (approval.status !== 'approved') problem = `its status is ${approval.status}`;
+    else if (approval.consumed_at) problem = used;
+    if (!problem) {
+      // Single-use: consume it before acting, so one human decision authorises
+      // one scaffold. approval-service does this in one conditional UPDATE, so
+      // a concurrent replay gets 409 here.
+      const consumeRes = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}/consume`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, target, consumed_by: agentId }),
+      });
+      if (consumeRes.status === 409) problem = used;
+      else if (!consumeRes.ok) throw new Error(`Could not consume approval ${approvalId}: HTTP ${consumeRes.status}`);
+    }
     if (problem) {
       auditLog({ action: `${action}_approval_rejected`, agent: agentId, user_ref: userRef || undefined, approval_id: approvalId, target, problem });
       return { proceed: false, response: { error: 'approval_not_valid', approval_id: approvalId,

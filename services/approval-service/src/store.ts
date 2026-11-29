@@ -17,6 +17,10 @@ export interface Approval {
   // through to request_approval. Nullable: rows created before this column
   // existed, and any caller not yet on the identity-verified path, have none.
   requested_by_user: string | null;
+  // Approvals are single-use: the gate that acts on one consumes it first,
+  // so the same approval can't authorise a repeat of the action.
+  consumed_at: string | null;
+  consumed_by: string | null;
 }
 
 export interface ConsentGrant {
@@ -87,6 +91,8 @@ export async function initSchema(): Promise<void> {
   // requested_by_user post-dates the original table — ADD COLUMN IF NOT EXISTS
   // so existing deployments pick it up without a separate migration step.
   await getPool().query(`ALTER TABLE agent_approvals ADD COLUMN IF NOT EXISTS requested_by_user TEXT`);
+  await getPool().query(`ALTER TABLE agent_approvals ADD COLUMN IF NOT EXISTS consumed_at TIMESTAMPTZ`);
+  await getPool().query(`ALTER TABLE agent_approvals ADD COLUMN IF NOT EXISTS consumed_by TEXT`);
   await getPool().query(CONSENT_GRANTS_DDL);
 }
 
@@ -116,6 +122,20 @@ export async function decideApproval(id: string, decision: 'approved' | 'denied'
   const { rows } = await getPool().query(
     `UPDATE agent_approvals SET status = $1, decided_at = NOW(), decided_by = $2 WHERE id = $3 AND status = 'pending' RETURNING *`,
     [decision, decidedBy, id],
+  );
+  return rows[0] ?? null;
+}
+
+// Marks an approval used, in one conditional UPDATE so two concurrent callers
+// can't both get it: only a row that is approved, unused, and for exactly this
+// action and target matches. Returns null when nothing matched; the caller
+// reads the row to say why.
+export async function consumeApproval(id: string, action: string, target: string, consumedBy: string): Promise<Approval | null> {
+  const { rows } = await getPool().query(
+    `UPDATE agent_approvals SET consumed_at = NOW(), consumed_by = $4
+     WHERE id = $1 AND status = 'approved' AND consumed_at IS NULL AND action = $2 AND target = $3
+     RETURNING *`,
+    [id, action, target, consumedBy],
   );
   return rows[0] ?? null;
 }

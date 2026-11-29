@@ -41,7 +41,7 @@ export function auditLog(event: Record<string, unknown>): void {
 // deployment without approval-service still works — but it is recorded first.
 // Passing silently is how this went unnoticed on a live cluster for two days
 // after ArgoCD selfHeal stripped the variable (see docs/agent-approvals.md).
-async function requireApproval(action: string, target: string, approvalId?: string): Promise<void> {
+async function requireApproval(action: string, target: string, approvalId: string | undefined, consumer: string): Promise<void> {
   if (!APPROVAL_SERVICE_URL) {
     auditLog({ event: 'approval_gate_disabled', action, target,
       warning: 'APPROVAL_SERVICE_URL is unset — this mutating call ran without human approval' });
@@ -66,6 +66,25 @@ async function requireApproval(action: string, target: string, approvalId?: stri
   if (approval.status !== 'approved') {
     throw new Error(`Approval ${approvalId} is not approved (status: ${approval.status}). Wait for a human to decide it, or call get_approval_status.`);
   }
+  // Single-use: consume the approval before acting, so one human decision
+  // authorises one action and not every identical repeat. approval-service
+  // does this in one conditional UPDATE, so a concurrent replay loses.
+  const consumeCtrl = new AbortController();
+  const consumeTimer = setTimeout(() => consumeCtrl.abort(), HTTP_TIMEOUT_MS);
+  let consumeRes;
+  try {
+    consumeRes = await fetch(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}/consume`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, target, consumed_by: consumer }), signal: consumeCtrl.signal,
+    });
+  } finally {
+    clearTimeout(consumeTimer);
+  }
+  if (consumeRes.status === 409) {
+    auditLog({ event: 'approval_reuse_refused', action, target, approval_id: approvalId, agent: consumer });
+    throw new Error(`Approval ${approvalId} has already been used. Approvals are single-use: call request_approval again for a new one.`);
+  }
+  if (!consumeRes.ok) throw new Error(`Could not consume approval ${approvalId}: HTTP ${consumeRes.status}`);
 }
 
 // ADP Phase 4b — consent gate (docs/agent-approvals.md), complementary to
@@ -282,7 +301,7 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
           };
         }
         await requireConsent(userRef, agentId, 'sync_app', app_name);
-        await requireApproval('sync_app', app_name, approval_id);
+        await requireApproval('sync_app', app_name, approval_id, agentId);
         const body: Record<string, unknown> = { prune };
         if (revision) body.revision = revision;
         const res = await argoFetch(`/api/v1/applications/${encodeURIComponent(app_name)}/sync`, {
@@ -336,7 +355,7 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
           };
         }
         await requireConsent(userRef, agentId, 'rollback_app', app_name);
-        await requireApproval('rollback_app', app_name, approval_id);
+        await requireApproval('rollback_app', app_name, approval_id, agentId);
         const res = await argoFetch(`/api/v1/applications/${encodeURIComponent(app_name)}/rollback`, {
           method: 'POST',
           body: JSON.stringify({ id: revision_id }),

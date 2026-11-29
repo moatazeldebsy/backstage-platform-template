@@ -5,6 +5,7 @@ jest.mock('../store.js', () => ({
   getApproval: jest.fn(),
   listApprovals: jest.fn(),
   decideApproval: jest.fn(),
+  consumeApproval: jest.fn(),
   initSchema: jest.fn(),
   grantConsent: jest.fn(),
   revokeConsent: jest.fn(),
@@ -14,7 +15,7 @@ jest.mock('../store.js', () => ({
 
 import { createApp as createAppWith } from '../app.js';
 import {
-  createApproval, getApproval, listApprovals, decideApproval,
+  createApproval, getApproval, listApprovals, decideApproval, consumeApproval,
   grantConsent, revokeConsent, checkConsent, listConsentGrants,
 } from '../store.js';
 
@@ -22,6 +23,7 @@ const mockCreateApproval = createApproval as jest.Mock;
 const mockGetApproval = getApproval as jest.Mock;
 const mockListApprovals = listApprovals as jest.Mock;
 const mockDecideApproval = decideApproval as jest.Mock;
+const mockConsumeApproval = consumeApproval as jest.Mock;
 const mockGrantConsent = grantConsent as jest.Mock;
 const mockRevokeConsent = revokeConsent as jest.Mock;
 const mockCheckConsent = checkConsent as jest.Mock;
@@ -153,6 +155,54 @@ describe('POST /approvals/:id/decide', () => {
     const app = createApp();
     const res = await request(app).post('/approvals/abc-123/decide').set(AUTH).send({ decision: 'approved', decided_by: 'user:default/sam' });
     expect(res.status).toBe(200);
+  });
+});
+
+describe('POST /approvals/:id/consume', () => {
+  const body = { action: 'sync_app', target: 'my-app', consumed_by: 'argocd-mcp-server' };
+
+  it('consumes an approved, unused approval once', async () => {
+    mockConsumeApproval.mockResolvedValueOnce({ id: 'abc-123', status: 'approved', consumed_by: 'argocd-mcp-server' });
+    const res = await request(createApp()).post('/approvals/abc-123/consume').send(body);
+    expect(res.status).toBe(200);
+    expect(mockConsumeApproval).toHaveBeenCalledWith('abc-123', 'sync_app', 'my-app', 'argocd-mcp-server');
+  });
+
+  it('409s on a second use (the store refuses an already-consumed approval)', async () => {
+    mockConsumeApproval.mockResolvedValueOnce(null);
+    mockGetApproval.mockResolvedValueOnce({ id: 'abc-123', status: 'approved', action: 'sync_app', target: 'my-app', consumed_at: '2026-11-29T10:00:00Z' });
+    const res = await request(createApp()).post('/approvals/abc-123/consume').send(body);
+    expect(res.status).toBe(409);
+    expect(res.body.reason).toBe('already_used');
+  });
+
+  it('409s when the approval is for a different action or target', async () => {
+    mockConsumeApproval.mockResolvedValueOnce(null);
+    mockGetApproval.mockResolvedValueOnce({ id: 'abc-123', status: 'approved', action: 'rollback_app', target: 'my-app', consumed_at: null });
+    const res = await request(createApp()).post('/approvals/abc-123/consume').send(body);
+    expect(res.status).toBe(409);
+    expect(res.body.reason).toBe('mismatch');
+  });
+
+  it('409s when the approval is not approved', async () => {
+    mockConsumeApproval.mockResolvedValueOnce(null);
+    mockGetApproval.mockResolvedValueOnce({ id: 'abc-123', status: 'pending', action: 'sync_app', target: 'my-app', consumed_at: null });
+    const res = await request(createApp()).post('/approvals/abc-123/consume').send(body);
+    expect(res.status).toBe(409);
+    expect(res.body.reason).toBe('not_approved');
+  });
+
+  it('404s when the approval does not exist', async () => {
+    mockConsumeApproval.mockResolvedValueOnce(null);
+    mockGetApproval.mockResolvedValueOnce(null);
+    const res = await request(createApp()).post('/approvals/abc-123/consume').send(body);
+    expect(res.status).toBe(404);
+  });
+
+  it('400s when action, target or consumed_by is missing', async () => {
+    const res = await request(createApp()).post('/approvals/abc-123/consume').send({ action: 'sync_app' });
+    expect(res.status).toBe(400);
+    expect(mockConsumeApproval).not.toHaveBeenCalled();
   });
 });
 
