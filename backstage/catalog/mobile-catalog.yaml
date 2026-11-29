@@ -42,6 +42,9 @@ metadata:
     - title: Appium Mobile Suite
       url: http://backstage.idp.local/create/templates/default/appium-mobile-suite
       icon: scaffolder
+    - title: Mobilewright Mobile Suite
+      url: http://backstage.idp.local/create/templates/default/mobilewright-mobile-suite
+      icon: scaffolder
 spec:
   type: platform-capability
   lifecycle: production

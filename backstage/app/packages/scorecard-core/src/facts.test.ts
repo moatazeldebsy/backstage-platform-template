@@ -57,6 +57,7 @@ describe('computeFacts', () => {
   it('has-e2e-tests is true via the quality-gates annotation, an e2e-ish tag, or a consumesApi relation', () => {
     expect(computeFacts(entity({ metadata: { annotations: { 'idp.io/quality-gates': 'e2e' } } }))['has-e2e-tests']).toBe(true);
     expect(computeFacts(entity({ metadata: { tags: ['playwright'] } }))['has-e2e-tests']).toBe(true);
+    expect(computeFacts(entity({ metadata: { tags: ['mobilewright'] } }))['has-e2e-tests']).toBe(true);
     expect(computeFacts(entity({ relations: [{ type: 'consumesApi' }] }))['has-e2e-tests']).toBe(true);
     expect(computeFacts(entity())['has-e2e-tests']).toBe(false);
   });
@@ -147,6 +148,11 @@ describe('computeFacts', () => {
     expect(computeFacts(specTypeMobile)['has-mobile-test-coverage']).toBe(true);
     expect(computeFacts(specTypeMobile)['has-mobile-ui-tests']).toBe(true);
     expect(computeFacts(specTypeMobile)['has-mobile-fastlane']).toBe(true);
+  });
+
+  it('has-mobile-ui-tests counts a mobilewright tag on a mobile component', () => {
+    const mobilewright = entity({ spec: { type: 'mobile' }, metadata: { tags: ['mobilewright'] } });
+    expect(computeFacts(mobilewright)['has-mobile-ui-tests']).toBe(true);
   });
 
   it('has-min-sdk-version applies the Android floor (>=24) for non-iOS tags', () => {

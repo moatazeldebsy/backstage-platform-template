@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,6 +23,7 @@ var templateRef = map[string]string{
 	"accessibility":       "accessibility-suite",
 	"cucumber":            "bdd-cucumber-suite",
 	"appium":              "appium-mobile-suite",
+	"mobilewright":        "mobilewright-mobile-suite",
 	"chaos":               "chaos-mesh-suite",
 	"mutation":            "mutation-testing-suite",
 	"testcontainers":      "testcontainers-suite",
@@ -35,7 +37,7 @@ var templateRef = map[string]string{
 }
 
 // supportedTypes lists templateRef keys in help-text order.
-const supportedTypes = "playwright k6 pact newman zap datadog visual accessibility cucumber appium chaos mutation testcontainers unit component iac flutter-integration deepeval contract security"
+const supportedTypes = "playwright k6 pact newman zap datadog visual accessibility cucumber appium mobilewright chaos mutation testcontainers unit component iac flutter-integration deepeval contract security"
 
 var (
 	tsName      string
@@ -92,6 +94,9 @@ var (
 	tsAppiumServer string
 	tsDeviceFarm   string
 
+	// mobilewright
+	tsBundleID string
+
 	// chaos
 	tsExperiments   string
 	tsChaosDuration string
@@ -114,8 +119,9 @@ files locally under test-suites/<name>/.
 
 Supported types:
   playwright | k6 | pact | newman | zap | datadog | visual |
-  accessibility | cucumber | appium | chaos | mutation | testcontainers |
-  unit | component | iac | flutter-integration | deepeval | contract | security
+  accessibility | cucumber | appium | mobilewright | chaos | mutation |
+  testcontainers | unit | component | iac | flutter-integration | deepeval |
+  contract | security
 
 Greenfield vs brownfield:
   By default the suite goes into a NEW GitHub repo named --name.
@@ -224,7 +230,10 @@ func init() {
 	// appium
 	f.StringVar(&tsPlatform, "platform", "android", "appium: mobile platform (android|ios)")
 	f.StringVar(&tsAppiumServer, "appium-server", "http://localhost:4723", "appium: Appium server URL")
-	f.StringVar(&tsDeviceFarm, "device-farm", "local-emulator", "appium: device farm (local-emulator|browserstack|sauce-labs|lambdatest)")
+	f.StringVar(&tsDeviceFarm, "device-farm", "local-emulator", "appium: device farm (local-emulator|browserstack|sauce-labs|lambdatest); mobilewright: (local-emulator|mobile-next)")
+
+	// mobilewright (also uses --platform android|ios|both and --device-farm)
+	f.StringVar(&tsBundleID, "bundle-id", "com.example.app", "mobilewright: app bundle / package id to launch")
 	f.StringVar(&tsCloudGrid, "cloud-grid", "none", "playwright/visual: cloud browser grid (none|lambdatest|browserstack|sauce-labs)")
 
 	// chaos
@@ -257,14 +266,8 @@ func runScaffoldTestSuite(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	// Catch a bad --device-farm here rather than emitting a wdio.config.ts that
-	// points at a hub that does not exist and only fails in CI.
-	if tsType == "appium" {
-		switch tsDeviceFarm {
-		case "local-emulator", "browserstack", "sauce-labs", "lambdatest":
-		default:
-			return fmt.Errorf("unknown --device-farm %q; supported: local-emulator browserstack sauce-labs lambdatest", tsDeviceFarm)
-		}
+	if err := validateDeviceFarm(tsType, tsDeviceFarm); err != nil {
+		return err
 	}
 	// Same reasoning for the web grid: a bad value would otherwise produce a
 	// playwright.config.ts with no connectOptions and a CI job that silently
@@ -415,6 +418,9 @@ func testSuiteExtras(cmd *cobra.Command) (map[string]any, error) {
 	case "appium":
 		set("platform", "platform", tsPlatform)
 		set("appium-server", "appiumServer", tsAppiumServer)
+	case "mobilewright":
+		set("platform", "platform", tsPlatform)
+		set("bundle-id", "bundleId", tsBundleID)
 	case "chaos":
 		set("experiments", "experiments", splitList(tsExperiments))
 		set("chaos-duration", "duration", tsChaosDuration)
@@ -488,7 +494,7 @@ func buildTestSuiteRequest(extra map[string]any) backstage.TestSuiteRequest {
 	switch tsType {
 	case "datadog":
 		req.DDSite = tsDDSite
-	case "appium":
+	case "appium", "mobilewright":
 		req.DeviceFarm = tsDeviceFarm
 	case "playwright", "visual":
 		req.CloudGrid = tsCloudGrid
@@ -503,4 +509,21 @@ func buildTestSuiteRequest(extra map[string]any) backstage.TestSuiteRequest {
 		}
 	}
 	return req
+}
+
+// deviceFarms are the --device-farm values each mobile type's template accepts.
+var deviceFarms = map[string][]string{
+	"appium":       {"local-emulator", "browserstack", "sauce-labs", "lambdatest"},
+	"mobilewright": {"local-emulator", "mobile-next"},
+}
+
+// validateDeviceFarm catches a bad --device-farm before it reaches the
+// template, rather than emitting a config that points at a farm that does not
+// exist and only fails in CI. Types without device farms ignore the flag.
+func validateDeviceFarm(typ, farm string) error {
+	farms, ok := deviceFarms[typ]
+	if !ok || slices.Contains(farms, farm) {
+		return nil
+	}
+	return fmt.Errorf("unknown --device-farm %q for --type %s; supported: %s", farm, typ, strings.Join(farms, " "))
 }

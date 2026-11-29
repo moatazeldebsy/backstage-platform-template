@@ -105,7 +105,7 @@ export function computeFacts(entity: FactsEntityLike): Record<ScorecardFactKey, 
   const hasApiDefinition = relations.some(r => r.type === 'providesApi');
   const imageTag = annotations['backstage.io/image-tag'] ?? '';
   const hasE2eTagged = tags.some(t =>
-    ['e2e', 'playwright', 'cypress', 'appium'].includes(t.toLowerCase()),
+    ['e2e', 'playwright', 'cypress', 'appium', 'mobilewright'].includes(t.toLowerCase()),
   );
   const hasKubernetesId = Boolean(annotations['backstage.io/kubernetes-id']);
   const isAi = isAiEntity(entity);
@@ -162,7 +162,7 @@ export function computeFacts(entity: FactsEntityLike): Record<ScorecardFactKey, 
     'has-mobile-ui-tests':
       isMobileSpecType &&
       (gates.has('mobile-ui-tests') ||
-        tags.some(t => ['appium', 'espresso', 'xctest', 'flutter-integration'].includes(t.toLowerCase()))),
+        tags.some(t => ['appium', 'mobilewright', 'espresso', 'xctest', 'flutter-integration'].includes(t.toLowerCase()))),
     'has-mobile-fastlane': isMobileSpecType && gates.has('mobile-fastlane'),
     'has-min-sdk-version': isMobile && meetsMinSdk,
     'has-crashlytics-enabled': isMobile && annotations['backstage.io/crashlytics-enabled'] === 'true',

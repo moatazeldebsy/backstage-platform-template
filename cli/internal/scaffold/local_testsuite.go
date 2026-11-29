@@ -77,7 +77,7 @@ var PROnlyTypes = map[string]bool{
 }
 
 // APIOnlyTypes have no local generator and must go through the Backstage API:
-// every PR-only type, plus deepeval and contract (which create a new repo).
+// every PR-only type, plus deepeval, contract and mobilewright (which create a new repo).
 var APIOnlyTypes = map[string]bool{
 	"unit":                true,
 	"component":           true,
@@ -86,6 +86,7 @@ var APIOnlyTypes = map[string]bool{
 	"security":            true,
 	"deepeval":            true,
 	"contract":            true,
+	"mobilewright":        true,
 }
 
 // LocalTestSuite generates a test suite scaffold under <RootDir>/test-suites/<Name>.

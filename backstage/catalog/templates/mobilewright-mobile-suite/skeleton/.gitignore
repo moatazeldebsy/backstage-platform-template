@@ -1,0 +1,8 @@
+node_modules/
+test-results/
+mobilewright-report/
+blob-report/
+reports/
+*.log
+.env
+.env.local

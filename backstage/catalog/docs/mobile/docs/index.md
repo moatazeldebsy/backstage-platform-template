@@ -169,7 +169,7 @@ Mobile apps registered in the catalog get a **Mobile Scorecard** in Backstage Te
 | `has-runbook-url` | Keep the runbook annotation in `catalog-info.yaml` |
 | `has-mobile-test-coverage` | Add `mobile-test-coverage` to `idp.io/quality-gates` annotation |
 | `has-mobile-crash-reporting` | Add `mobile-crash-reporting` to quality gates OR `mobile.io/crash-reporting` annotation |
-| `has-mobile-ui-tests` | Add `appium` or `flutter-integration` tag, or add `mobile-ui-tests` quality gate |
+| `has-mobile-ui-tests` | Add `appium`, `mobilewright` or `flutter-integration` tag, or add `mobile-ui-tests` quality gate |
 | `has-mobile-fastlane` | Add `mobile-fastlane` to quality gates |
 
 To update your scorecard, edit `catalog-info.yaml` in your app repo:

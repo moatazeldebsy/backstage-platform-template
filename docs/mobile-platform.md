@@ -15,6 +15,7 @@ The IDP provides a complete golden-path for mobile app development covering iOS,
 | **mobile-device-farm** | Add-on | Cloud device testing on Firebase Test Lab or LambdaTest, with a configurable device matrix |
 | **flutter-integration-test-suite** | Test | Flutter integration tests on Firebase TestLab or local emulator (adds to existing Flutter repo) |
 | **appium-mobile-suite** | Test | Appium + WebdriverIO cross-device suite with BrowserStack / Sauce Labs / LambdaTest support |
+| **mobilewright-mobile-suite** | Test | Mobilewright (Playwright-style TypeScript) suite on a CI-booted emulator/simulator or Mobile Next Cloud |
 
 ---
 
@@ -189,6 +190,29 @@ Also available from the CLI:
 ```bash
 idp scaffold test-suite --type appium --name my-mobile-suite --service my-app \
   --device-farm lambdatest
+```
+
+### Mobilewright Mobile Test Suite
+
+Scaffolds a [Mobilewright](https://mobilewright.dev) suite: a Playwright-style
+TypeScript API (`screen.getByRole(...).tap()`, `expect(...).toBeVisible()`) with
+auto-waiting and HTML/JUnit reports, and no Appium server to run.
+- `mobilewright.config.ts` with one project per platform (Android, iOS or both)
+- Device farm options: Local (emulator/simulator booted in CI) or Mobile Next Cloud
+- When added to an existing repo, CI can build the app itself (an Android command
+  such as `./gradlew assembleDebug`, an iOS simulator `xcodebuild`). Otherwise each
+  platform skips with a notice until `ANDROID_APP_PATH` / `IOS_APP_PATH` is set
+- K8s Secret provisioned for `MOBILENEXT_API_KEY` when Mobile Next is chosen
+
+Locally, Android runs on an emulator booted by `reactivecircus/android-emulator-runner`
+on `ubuntu-latest`, and iOS on a simulator on `macos-latest`. Mobilewright never
+boots devices itself. Choose Appium instead when you need BrowserStack, Sauce Labs
+or LambdaTest: `@browserstack/mobilewright` 0.1.1 does not yet implement the
+driver methods Mobilewright 0.0.72 calls.
+
+```bash
+idp scaffold test-suite --type mobilewright --name my-app-e2e --service my-app \
+  --platform both --bundle-id com.acme.myapp --device-farm mobile-next
 ```
 
 ---

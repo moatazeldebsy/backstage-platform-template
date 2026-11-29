@@ -1,0 +1,23 @@
+{
+  "name": "${{ values.name }}",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "mobilewright test",
+    "test:report": "mobilewright show-report",
+    "codegen": "mobilewright codegen",
+    "doctor": "mobilewright doctor"
+  },
+  "devDependencies": {
+{%- if values.deviceFarm === 'mobile-next' %}
+    "@mobilewright/driver-mobilenext": "^0.0.72",
+{%- endif %}
+    "@mobilewright/test": "^0.0.72",
+    "@types/node": "^24.0.0",
+    "mobilewright": "^0.0.72",
+    "typescript": "^5.4.0"
+  }
+}

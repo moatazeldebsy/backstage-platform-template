@@ -83,3 +83,46 @@ func TestFirstNonEmpty(t *testing.T) {
 		t.Errorf("got %q, want empty", got)
 	}
 }
+
+func TestValidateDeviceFarm(t *testing.T) {
+	cases := []struct {
+		typ, farm string
+		ok        bool
+	}{
+		{"appium", "lambdatest", true},
+		{"appium", "mobile-next", false},
+		{"mobilewright", "local-emulator", true},
+		{"mobilewright", "mobile-next", true},
+		// @browserstack/mobilewright 0.1.1 lacks driver methods (fill, …) that
+		// mobilewright 0.0.72 calls, so BrowserStack is not offered yet.
+		{"mobilewright", "browserstack", false},
+		{"mobilewright", "sauce-labs", false},
+		{"playwright", "anything", true}, // --device-farm is ignored for other types
+	}
+	for _, c := range cases {
+		err := validateDeviceFarm(c.typ, c.farm)
+		if (err == nil) != c.ok {
+			t.Errorf("validateDeviceFarm(%q, %q) = %v, want ok=%v", c.typ, c.farm, err, c.ok)
+		}
+	}
+}
+
+func TestMobilewrightForwardsPlatformBundleIDAndDeviceFarm(t *testing.T) {
+	t.Cleanup(func() { resetTestSuiteFlags(t) })
+	resetTestSuiteFlags(t)
+	setFlag(t, "type", "mobilewright")
+	setFlag(t, "name", "mw-demo")
+	setFlag(t, "platform", "both")
+	setFlag(t, "bundle-id", "com.acme.shop")
+	setFlag(t, "device-farm", "mobile-next")
+	extra, err := testSuiteExtras(testSuiteCmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extra["platform"] != "both" || extra["bundleId"] != "com.acme.shop" {
+		t.Errorf("extra = %#v", extra)
+	}
+	if got := buildTestSuiteRequest(extra).DeviceFarm; got != "mobile-next" {
+		t.Errorf("DeviceFarm = %q, want mobile-next", got)
+	}
+}

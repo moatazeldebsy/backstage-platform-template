@@ -1,0 +1,8 @@
+site_name: Mobilewright Mobile Test Suite
+site_description: >-
+  Scaffold a Mobilewright (Playwright-style TypeScript) mobile E2E suite for iOS and Android
+docs_dir: docs
+nav:
+  - Overview: index.md
+plugins:
+  - techdocs-core

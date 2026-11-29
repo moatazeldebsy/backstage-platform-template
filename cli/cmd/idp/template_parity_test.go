@@ -32,6 +32,7 @@ var typeFlags = map[string][]string{
 	"accessibility":  {"wcag", "target-url"},
 	"cucumber":       {"target-url"},
 	"appium":         {"platform", "appium-server"},
+	"mobilewright":   {"platform", "device-farm", "bundle-id"},
 	"chaos":          {"experiments", "chaos-duration", "namespace"},
 	"mutation":       {"score", "test-runner"},
 	"testcontainers": {"containers", "test-runner"},

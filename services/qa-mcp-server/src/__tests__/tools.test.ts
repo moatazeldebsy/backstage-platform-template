@@ -100,6 +100,11 @@ describe('scaffold_test_suite', () => {
     expect(fetchMock()).not.toHaveBeenCalled();
   });
 
+  it('knows both mobile suite templates', () => {
+    expect(TEST_SUITE_TEMPLATES.has('appium-mobile-suite')).toBe(true);
+    expect(TEST_SUITE_TEMPLATES.has('mobilewright-mobile-suite')).toBe(true);
+  });
+
   it('accepts known template and polls for completion', async () => {
     // First call: POST to create task
     const taskResponse = { id: 'task-abc-123' };

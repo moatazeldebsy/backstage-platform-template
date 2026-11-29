@@ -10,6 +10,18 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Mobilewright mobile test-suite template.** `mobilewright-mobile-suite`
+  scaffolds a [Mobilewright](https://mobilewright.dev) suite (Playwright-style
+  TypeScript for iOS and Android) as a new repo or a PR on an existing one. The
+  platform can be Android, iOS or both, and devices are an emulator/simulator
+  booted in CI or Mobile Next Cloud. Added to an existing repo, CI can build
+  the app itself from a given build command; otherwise each platform skips with
+  a notice until `ANDROID_APP_PATH` / `IOS_APP_PATH` is set. It is also
+  available as `idp scaffold test-suite --type mobilewright` (Backstage API
+  only) and from the QA agent, and the `mobilewright` tag counts toward
+  `has-e2e-tests` and `has-mobile-ui-tests`. BrowserStack is not offered
+  yet: `@browserstack/mobilewright` 0.1.1 lacks driver methods Mobilewright
+  0.0.72 calls.
 - **Golden-path chart spreads replicas across AZs by default.** The
   `helm/service-template` anti-affinity only separated nodes, so a service's two
   replicas could share an AZ and go down together. `zoneSpread` (on by default,
