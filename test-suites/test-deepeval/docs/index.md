@@ -40,4 +40,6 @@ When `kubernetes/kagent/idp-agent.yaml` changes, update in `tests/conftest.py`:
 ## CI
 
 The `eval.yml` workflow runs on push/PR to `test-suites/test-deepeval/**` or `kubernetes/kagent/idp-agent.yaml`.
-Requires `ANTHROPIC_API_KEY` as a GitHub Actions repository secret.
+Requires `ANTHROPIC_API_KEY` as a GitHub Actions repository secret. Without it the
+job fails, unless the repository variable `EVAL_REQUIRED=false` is set, in which case
+it is skipped (grey). Fork pull requests are skipped.
