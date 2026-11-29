@@ -142,6 +142,14 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Agent approvals are single-use.** The approval gates checked only that an
+  approval was `approved` for the same action and target, so one approved
+  `sync_app my-app` allowed any number of syncs, and the same held for
+  `approve_pr` and `scaffold_service`. Each gate now consumes the approval
+  through approval-service's new `POST /approvals/:id/consume`, an atomic
+  conditional UPDATE, right before it acts. A reused approval is refused with
+  "has already been used" and audited. A retry after a failed action needs a new
+  approval.
 - **LiteLLM's ExternalSecret never synced on AWS.** `litellm-keys` used the
   shared `aws-secretsmanager` ClusterSecretStore, which authenticates as the
   Backstage IRSA role, and that role can read neither `idp-mvp/kagent` nor

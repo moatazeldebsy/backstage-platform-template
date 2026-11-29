@@ -71,14 +71,31 @@ describe('sync_app approval gate (APPROVAL_SERVICE_URL set)', () => {
     expect(result.content[0]?.text).toContain('different action/target');
   });
 
-  it('proceeds when the approval is approved for this exact app', async () => {
+  it('proceeds when the approval is approved for this exact app, consuming it first', async () => {
     fetchMock()
       .mockResolvedValueOnce(makeResponse({ status: 'approved', action: 'sync_app', target: 'my-app' }))
+      .mockResolvedValueOnce(makeResponse({ id: 'abc-1', status: 'approved', consumed_by: 'release-agent' }))
       .mockResolvedValueOnce(makeResponse({ metadata: { name: 'my-app' }, status: { operationState: { phase: 'Running' } } }));
     const client = await buildClient();
     const result = await client.callTool({ name: 'sync_app', arguments: { app_name: 'my-app', dry_run: false, approval_id: 'abc-1' } });
     const data = parseResult(result as { content: Array<{ type: string; text?: string }> }) as { app: string };
     expect(data.app).toBe('my-app');
+    expect(fetchMock()).toHaveBeenCalledTimes(3);
+    const [consumeUrl, consumeInit] = fetchMock().mock.calls[1];
+    expect(consumeUrl).toBe('http://approval-service.services-dev.svc.cluster.local:3009/approvals/abc-1/consume');
+    expect(consumeInit.method).toBe('POST');
+    expect(JSON.parse(consumeInit.body)).toEqual({ action: 'sync_app', target: 'my-app', consumed_by: 'release-agent' });
+  });
+
+  it('refuses to reuse an approval that was already consumed', async () => {
+    fetchMock()
+      .mockResolvedValueOnce(makeResponse({ status: 'approved', action: 'sync_app', target: 'my-app', consumed_at: '2026-11-29T10:00:00Z' }))
+      .mockResolvedValueOnce(makeResponse({ error: "approval can't be used: already_used", reason: 'already_used' }, 409));
+    const client = await buildClient();
+    const result = await client.callTool({ name: 'sync_app', arguments: { app_name: 'my-app', dry_run: false, approval_id: 'abc-1' } }) as ErrorResult;
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain('already been used');
+    // Only the approval lookup and the refused consume: ArgoCD is never called.
     expect(fetchMock()).toHaveBeenCalledTimes(2);
   });
 
