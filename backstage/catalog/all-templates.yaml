@@ -64,6 +64,7 @@ spec:
     - ./templates/accessibility-suite/template.yaml
     - ./templates/visual-regression-suite/template.yaml
     - ./templates/appium-mobile-suite/template.yaml
+    - ./templates/mobilewright-mobile-suite/template.yaml
     # ── Advanced: Mobile golden paths ────────────────────────────────────────
     - ./templates/android-app/template.yaml
     - ./templates/flutter-app/template.yaml

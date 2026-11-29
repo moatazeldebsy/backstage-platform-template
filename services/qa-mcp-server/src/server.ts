@@ -21,6 +21,7 @@ export const TEST_SUITE_TEMPLATES = new Set([
   'pact-contract-suite',
   'accessibility-suite',
   'appium-mobile-suite',
+  'mobilewright-mobile-suite',
   'chaos-mesh-suite',
   'datadog-synthetic-suite',
   'visual-regression-suite',

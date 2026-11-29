@@ -1,0 +1,227 @@
+name: Mobilewright Mobile Tests
+
+{%- if values.deviceFarm === 'local-emulator' %}
+# Booting an emulator or simulator takes several minutes of runner time, so the
+# local variant runs on demand and weekly rather than on every pull request.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 1'
+{%- else %}
+# A cloud device farm supplies the devices, so the cloud variants also run per
+# pull request.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: ['**']
+  schedule:
+    - cron: '0 4 * * 1'
+{%- endif %}
+
+jobs:
+  # These tests drive an app build. Each platform runs once it has one: either
+  # built here (a build command was given at scaffold time) or supplied through
+  # a repository variable. Until then it is skipped with a notice instead of
+  # failing every run of a freshly scaffolded suite.
+  check-app:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ '${{ steps.app.outputs.android }}' }}
+      ios: ${{ '${{ steps.app.outputs.ios }}' }}
+    steps:
+      - name: Check an app is configured
+        id: app
+        env:
+          ANDROID_APP: ${{ '${{ vars.ANDROID_APP_PATH || vars.APP_PATH }}' }}
+          IOS_APP: ${{ '${{ vars.IOS_APP_PATH || vars.APP_PATH }}' }}
+          ANDROID_BUILD: '{% if values.androidBuildCommand %}true{% endif %}'
+          IOS_BUILD: '{% if values.iosBuildCommand and values.deviceFarm === "local-emulator" %}true{% endif %}'
+        run: |
+          check() { # platform, app variable value, built here?, variable name
+            if [ -n "$2" ] || [ "$3" = true ]; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice title=Mobile tests skipped ($1)::No $1 app to test yet. Set the $4 repository variable (Settings → Secrets and variables → Actions → Variables) to the app's path or URL, and re-run."
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+{%- if values.platform !== 'ios' %}
+          check android "$ANDROID_APP" "$ANDROID_BUILD" ANDROID_APP_PATH
+{%- endif %}
+{%- if values.platform !== 'android' %}
+          check ios "$IOS_APP" "$IOS_BUILD" IOS_APP_PATH
+{%- endif %}
+{%- if values.deviceFarm === 'local-emulator' %}
+{%- if values.platform !== 'ios' %}
+
+  android:
+    needs: check-app
+    if: needs.check-app.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package.json
+
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+{%- if values.androidBuildCommand %}
+
+      # Builds from the repository root. The runner image ships a JDK and the
+      # Android SDK (ANDROID_HOME); add actions/setup-java if you need another JDK.
+      - name: Build the app (Android)
+        working-directory: ${{ '${{ github.workspace }}' }}
+        env:
+          APP_GLOB: '${{ values.androidAppPath }}'
+        run: |
+          ${{ values.androidBuildCommand }}
+          APP=$(ls -d $APP_GLOB 2>/dev/null | head -n1 || true)
+          if [ -z "$APP" ]; then echo "::error::The build finished but nothing matched $APP_GLOB"; exit 1; fi
+          echo "ANDROID_APP_PATH=$GITHUB_WORKSPACE/$APP" >> "$GITHUB_ENV"
+{%- endif %}
+
+      # Hardware acceleration for the emulator on hosted Linux runners.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # Mobilewright does not boot devices itself; the runner action does, and
+      # runs the tests while the emulator is up.
+      - name: Run Mobilewright on an Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_APP_PATH: ${{ '${{ env.ANDROID_APP_PATH || vars.ANDROID_APP_PATH || vars.APP_PATH }}' }}
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: npx mobilewright test --project android
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        if: ${{ '${{ !cancelled() }}' }}
+        with:
+          name: mobilewright-report-android
+          path: |
+            mobilewright-report/
+            reports/
+          retention-days: 30
+{%- endif %}
+{%- if values.platform !== 'android' %}
+
+  ios:
+    needs: check-app
+    if: needs.check-app.outputs.ios == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package.json
+
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+{%- if values.iosBuildCommand %}
+
+      # Builds from the repository root. Simulator builds need no code signing.
+      - name: Build the app (iOS simulator)
+        working-directory: ${{ '${{ github.workspace }}' }}
+        env:
+          APP_GLOB: '${{ values.iosAppPath }}'
+        run: |
+          ${{ values.iosBuildCommand }}
+          APP=$(ls -d $APP_GLOB 2>/dev/null | head -n1 || true)
+          if [ -z "$APP" ]; then echo "::error::The build finished but nothing matched $APP_GLOB"; exit 1; fi
+          echo "IOS_APP_PATH=$GITHUB_WORKSPACE/$APP" >> "$GITHUB_ENV"
+{%- endif %}
+
+      # Mobilewright does not boot devices itself. Boot the first available
+      # iPhone simulator; the app must be a simulator build (.app/.zip).
+      - name: Boot an iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID"
+
+      - name: Run Mobilewright on iOS
+        run: npx mobilewright test --project ios
+        env:
+          IOS_APP_PATH: ${{ '${{ env.IOS_APP_PATH || vars.IOS_APP_PATH || vars.APP_PATH }}' }}
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        if: ${{ '${{ !cancelled() }}' }}
+        with:
+          name: mobilewright-report-ios
+          path: |
+            mobilewright-report/
+            reports/
+          retention-days: 30
+{%- endif %}
+{%- else %}
+
+  cloud:
+    needs: check-app
+    if: needs.check-app.outputs.android == 'true' || needs.check-app.outputs.ios == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package.json
+
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+{%- if values.androidBuildCommand and values.platform !== 'ios' %}
+
+      # Builds from the repository root. Real iOS devices need a signed .ipa,
+      # which is not built here: supply it through IOS_APP_PATH.
+      - name: Build the app (Android)
+        if: needs.check-app.outputs.android == 'true'
+        working-directory: ${{ '${{ github.workspace }}' }}
+        env:
+          APP_GLOB: '${{ values.androidAppPath }}'
+        run: |
+          ${{ values.androidBuildCommand }}
+          APP=$(ls -d $APP_GLOB 2>/dev/null | head -n1 || true)
+          if [ -z "$APP" ]; then echo "::error::The build finished but nothing matched $APP_GLOB"; exit 1; fi
+          echo "ANDROID_APP_PATH=$GITHUB_WORKSPACE/$APP" >> "$GITHUB_ENV"
+{%- endif %}
+
+      # Only the platforms that have an app run.
+      - name: Run Mobilewright on Mobile Next Cloud
+        env:
+          ANDROID_OK: ${{ '${{ needs.check-app.outputs.android }}' }}
+          IOS_OK: ${{ '${{ needs.check-app.outputs.ios }}' }}
+          ANDROID_APP_PATH: ${{ '${{ env.ANDROID_APP_PATH || vars.ANDROID_APP_PATH || vars.APP_PATH }}' }}
+          IOS_APP_PATH: ${{ '${{ vars.IOS_APP_PATH || vars.APP_PATH }}' }}
+          MOBILENEXT_API_KEY: ${{ '${{ secrets.MOBILENEXT_API_KEY }}' }}
+        run: |
+          PROJECTS=()
+          [ "$ANDROID_OK" = true ] && PROJECTS+=(--project android)
+          [ "$IOS_OK" = true ] && PROJECTS+=(--project ios)
+          npx mobilewright test "${PROJECTS[@]}"
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        if: ${{ '${{ !cancelled() }}' }}
+        with:
+          name: mobilewright-report
+          path: |
+            mobilewright-report/
+            reports/
+          retention-days: 30
+{%- endif %}
