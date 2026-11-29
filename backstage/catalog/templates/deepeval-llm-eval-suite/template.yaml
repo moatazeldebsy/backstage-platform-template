@@ -196,6 +196,11 @@ spec:
         repoUrl: ${{ parameters.repoUrl }}
         defaultBranch: main
         gitCommitMessage: "chore: initial scaffold via IDP"
+        # A new repo has no ANTHROPIC_API_KEY yet. Start with the eval job
+        # skipped (grey) rather than red on day one or green without running;
+        # the README says to add the secret and then delete this variable.
+        repoVariables:
+          EVAL_REQUIRED: 'false'
         topics:
           - deepeval
           - llm-eval

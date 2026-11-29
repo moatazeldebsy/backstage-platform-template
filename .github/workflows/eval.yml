@@ -23,6 +23,13 @@ concurrency:
 
 jobs:
   deepeval:
+    # A green check must mean the evals ran and passed. Fork PRs get no secrets,
+    # and EVAL_REQUIRED=false is a deliberate opt-out (this public template repo
+    # sets it): both skip the job, which shows grey rather than a false green.
+    if: >-
+      vars.EVAL_REQUIRED != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -33,15 +40,17 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Check API key
+      - name: Require the judge key
+        id: key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          if [[ -z "${{ secrets.ANTHROPIC_API_KEY }}" ]]; then
-            echo "ANTHROPIC_API_KEY secret is not set — skipping eval."
-            echo "skip=true" >> $GITHUB_ENV
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error title=LLM eval cannot run::ANTHROPIC_API_KEY is not set. Add it as a repository secret, or set the repository variable EVAL_REQUIRED=false to skip this job deliberately."
+            exit 1
           fi
 
       - name: Set up Python
-        if: env.skip != 'true'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -49,11 +58,9 @@ jobs:
           cache-dependency-path: test-suites/test-deepeval/requirements.txt
 
       - name: Install dependencies
-        if: env.skip != 'true'
         run: pip install -r requirements.txt
 
       - name: Run DeepEval suite
-        if: env.skip != 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPEVAL_TELEMETRY_OPT_OUT: 'YES'
@@ -70,7 +77,7 @@ jobs:
       # Langfuse is not reachable from a GitHub-hosted runner, so this only does
       # anything against Langfuse Cloud or the AWS ALB.
       - name: Push eval scores to Langfuse
-        if: env.skip != 'true' && always()
+        if: always() && steps.key.outcome == 'success'
         env:
           LANGFUSE_HOST:       ${{ secrets.LANGFUSE_HOST }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
@@ -84,7 +91,7 @@ jobs:
           python scripts/push_to_langfuse.py
 
       - name: Upload test report
-        if: env.skip != 'true' && always()
+        if: always() && steps.key.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: deepeval-report
