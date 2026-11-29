@@ -150,6 +150,12 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   conditional UPDATE, right before it acts. A reused approval is refused with
   "has already been used" and audited. A retry after a failed action needs a new
   approval.
+- **The LLM eval gate fails closed.** `eval.yml` and the `deepeval-llm-eval-suite`
+  skeleton workflows used to pass when `ANTHROPIC_API_KEY` was missing, so a green
+  check didn't mean anything had been evaluated. A missing key now fails the job.
+  Fork PRs, which get no secrets, and repos that set the `EVAL_REQUIRED=false`
+  variable skip the job instead, and it shows grey. New repos from the template
+  start with `EVAL_REQUIRED=false`. This repo sets it too, because it has no key.
 - **LiteLLM's ExternalSecret never synced on AWS.** `litellm-keys` used the
   shared `aws-secretsmanager` ClusterSecretStore, which authenticates as the
   Backstage IRSA role, and that role can read neither `idp-mvp/kagent` nor

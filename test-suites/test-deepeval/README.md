@@ -46,7 +46,11 @@ When `kubernetes/kagent/idp-agent.yaml` changes, update two things in
 
 The `eval.yml` workflow runs this suite on push/PR to `test-suites/test-deepeval/**`
 or `kubernetes/kagent/idp-agent.yaml`. It requires `ANTHROPIC_API_KEY` to be set
-as a GitHub Actions repository secret.
+as a GitHub Actions repository secret, and **fails** without it, so a green check
+always means the evals ran. To skip the job on purpose, set the repository variable
+`EVAL_REQUIRED=false`; the job then shows as skipped (grey). This template repo
+does that, because it has no key. Fork pull requests are skipped too, because they
+get no secrets.
 
 > **Note:** AnswerRelevancy and Faithfulness metrics use `claude-haiku-4-5-20251001`
 > as the LLM judge. Only `ANTHROPIC_API_KEY` is required — no OpenAI key needed.

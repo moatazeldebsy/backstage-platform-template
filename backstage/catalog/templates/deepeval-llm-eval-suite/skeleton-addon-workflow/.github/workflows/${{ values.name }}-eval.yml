@@ -24,6 +24,13 @@ concurrency:
 
 jobs:
   deepeval:
+    # A green check must mean the evals ran and passed. Fork PRs get no secrets,
+    # and the repository variable EVAL_REQUIRED=false is a deliberate opt-out:
+    # both skip the job, which shows grey rather than a false green.
+    if: >-
+      vars.EVAL_REQUIRED != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -32,6 +39,16 @@ jobs:
         working-directory: eval-suites/${{ values.name }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Require the judge key
+        id: key
+        env:
+          ANTHROPIC_API_KEY: ${{ '${{ secrets.ANTHROPIC_API_KEY }}' }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error title=LLM eval cannot run::ANTHROPIC_API_KEY is not set. Add it as a repository secret, or set the repository variable EVAL_REQUIRED=false to skip this job deliberately."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -48,10 +65,6 @@ jobs:
           ANTHROPIC_API_KEY: ${{ '${{ secrets.ANTHROPIC_API_KEY }}' }}
           DEEPEVAL_TELEMETRY_OPT_OUT: 'YES'
         run: |
-          if [ -z "${ANTHROPIC_API_KEY}" ]; then
-            echo "::notice::ANTHROPIC_API_KEY not configured — skipping LLM eval (first-run safe)."
-            exit 0
-          fi
           mkdir -p results
           deepeval test run tests/eval_agent.py \
             --exit-on-first-failure \
@@ -60,7 +73,7 @@ jobs:
             --self-contained-html
 
       - name: Upload test report
-        if: always()
+        if: always() && steps.key.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: deepeval-report-${{ values.name }}

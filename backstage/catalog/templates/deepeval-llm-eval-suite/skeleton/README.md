@@ -28,6 +28,13 @@ When the agent's system prompt or tools change, update two things in `tests/conf
 
 ## CI
 
-The `eval.yml` workflow runs on push/PR to `tests/**`. It requires `ANTHROPIC_API_KEY`
-to be set as a GitHub Actions repository secret. The HTML report is uploaded as the
-`deepeval-report` artifact on every run (retained 30 days).
+The `eval.yml` workflow runs on push/PR to `tests/**`. A green check always means the
+evals ran and passed:
+
+- **No `ANTHROPIC_API_KEY` secret → the job fails** with a message saying so.
+- **`EVAL_REQUIRED=false` repository variable → the job is skipped** (grey). A repo
+  created by the IDP template starts this way. Add the `ANTHROPIC_API_KEY` secret,
+  then delete the variable to turn the gate on.
+- **Pull requests from forks are skipped**, because GitHub gives them no secrets.
+
+The HTML report is uploaded as the `deepeval-report` artifact (retained 30 days).
