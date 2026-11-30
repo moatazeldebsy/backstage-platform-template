@@ -171,40 +171,77 @@ export function createProvisionLitellmKeyAction() {
       const tokenId = generated.body.token_id;
       const rawKey = generated.body.key;
 
-      // NOT process.env.K8S_CLUSTER_URL — that only tells ensureKubeconfig()
-      // whether to synthesize a kubeconfig from raw values instead of using
-      // one already mounted; it is set locally too (local/.env), for exactly
-      // that purpose, so branching on it here previously misrouted local runs
-      // into the AWS Secrets Manager path ("Could not load credentials from
-      // any providers" — confirmed live, ADR-0008 e2e run). NODE_ENV=production
-      // is the real AWS-vs-local signal: set explicitly in
-      // aws/backstage/deployment.yaml, left unset in local's docker-compose
-      // (same fact the guest auth provider's dangerouslyAllowOutsideDevelopment
-      // already relies on — see app-config.local.yaml).
-      //
-      // AWS: Secrets Manager, mirroring idpProvisionSecret.ts exactly (via the
-      // shared provisionAwsSecret helper). Local (Kind, no Secrets Manager): a
-      // plain Kubernetes Secret in services-dev, applied directly — a
-      // genuinely new branch, not inherited from any existing action.
+      // If storing fails, the key is deleted again. LiteLLM returns the raw value
+      // only from this /key/generate call, so an unstored key is unusable. Left
+      // in place, its alias sends every retry down the 400 reuse path above,
+      // which succeeds without a Secret, and the service's model calls get 401.
       let secretStorageLocation: string;
-      if (process.env.NODE_ENV === 'production') {
-        const secretPath = `idp-mvp/services/${serviceName}/LITELLM_VIRTUAL_KEY`;
-        const { secretArn } = await provisionAwsSecret({
-          secretPath,
-          secretValue: rawKey,
-          awsRegion,
-          description: `LiteLLM virtual key for service: ${serviceName} (ADR-0008)`,
-          tags: [
-            { Key: 'managed-by', Value: 'idp-backstage' },
-            { Key: 'service', Value: serviceName },
-          ],
-        });
-        secretStorageLocation = secretArn;
-        ctx.logger.info(`✓ LiteLLM key stored in Secrets Manager: ${secretArn}`);
-      } else {
-        await ensureKubeconfig();
-        const secretName = `${serviceName}-litellm-key`;
-        const secretYaml = `apiVersion: v1
+      try {
+        secretStorageLocation = await storeKey(serviceName, rawKey, awsRegion, ctx.logger);
+      } catch (err) {
+        const deleted = await litellmRequest(baseUrl, masterKey, '/key/delete', {
+          method: 'POST',
+          body: JSON.stringify({ keys: [tokenId] }),
+        }).catch(() => undefined);
+        const message = err instanceof Error ? err.message : String(err);
+        if (deleted?.status === 200) {
+          ctx.logger.warn(`Storing the key failed, so LiteLLM key '${keyAlias}' was deleted again. A retry mints a fresh one.`);
+          throw err;
+        }
+        throw new Error(
+          `${message}\nThe minted key could not be deleted either (HTTP ${deleted?.status ?? 'unreachable'}): ` +
+            `delete LiteLLM key '${keyAlias}' (id ${tokenId}) by hand before retrying, or the retry reuses a key with no stored value.`,
+        );
+      }
+
+      ctx.output('virtualKeyAnnotationValue', tokenId);
+      ctx.output('budgetUsd', budgetUsd);
+      ctx.output('secretStorageLocation', secretStorageLocation);
+    },
+  });
+}
+
+// Stores the raw key where the service reads it from: Secrets Manager on AWS
+// (synced in by the ExternalSecret), a Kubernetes Secret in services-dev locally.
+async function storeKey(
+  serviceName: string,
+  rawKey: string,
+  awsRegion: string,
+  logger: { info(msg: string): void; warn(msg: string): void },
+): Promise<string> {
+  // NOT process.env.K8S_CLUSTER_URL — that only tells ensureKubeconfig()
+  // whether to synthesize a kubeconfig from raw values instead of using
+  // one already mounted; it is set locally too (local/.env), for exactly
+  // that purpose, so branching on it here previously misrouted local runs
+  // into the AWS Secrets Manager path ("Could not load credentials from
+  // any providers" — confirmed live, ADR-0008 e2e run). NODE_ENV=production
+  // is the real AWS-vs-local signal: set explicitly in
+  // aws/backstage/deployment.yaml, left unset in local's docker-compose
+  // (same fact the guest auth provider's dangerouslyAllowOutsideDevelopment
+  // already relies on — see app-config.local.yaml).
+  //
+  // AWS: Secrets Manager, mirroring idpProvisionSecret.ts exactly (via the
+  // shared provisionAwsSecret helper). Local (Kind, no Secrets Manager): a
+  // plain Kubernetes Secret in services-dev, applied directly — a
+  // genuinely new branch, not inherited from any existing action.
+  if (process.env.NODE_ENV === 'production') {
+    const secretPath = `idp-mvp/services/${serviceName}/LITELLM_VIRTUAL_KEY`;
+    const { secretArn } = await provisionAwsSecret({
+      secretPath,
+      secretValue: rawKey,
+      awsRegion,
+      description: `LiteLLM virtual key for service: ${serviceName} (ADR-0008)`,
+      tags: [
+        { Key: 'managed-by', Value: 'idp-backstage' },
+        { Key: 'service', Value: serviceName },
+      ],
+    });
+    logger.info(`✓ LiteLLM key stored in Secrets Manager: ${secretArn}`);
+    return secretArn;
+  }
+  await ensureKubeconfig();
+  const secretName = `${serviceName}-litellm-key`;
+  const secretYaml = `apiVersion: v1
 kind: Secret
 metadata:
   name: ${secretName}
@@ -216,23 +253,17 @@ type: Opaque
 stringData:
   LITELLM_VIRTUAL_KEY: "${rawKey}"
 `;
-        const { dir, filePath: tmpFile } = await writeSecureTempFile('litellm-key', `${secretName}.yaml`, secretYaml);
-        try {
-          const { stdout, stderr } = await execFileAsync('kubectl', ['apply', '-f', tmpFile], { env: kubeEnv, timeout: 30_000 });
-          if (stdout) ctx.logger.info(stdout.trim());
-          if (stderr) ctx.logger.warn(stderr.trim());
-        } finally {
-          await cleanupSecureTempDir(dir);
-        }
-        secretStorageLocation = `local-secret:services-dev/${secretName}`;
-        ctx.logger.info(`✓ LiteLLM key stored as Kubernetes Secret: ${secretStorageLocation}`);
-      }
-
-      ctx.output('virtualKeyAnnotationValue', tokenId);
-      ctx.output('budgetUsd', budgetUsd);
-      ctx.output('secretStorageLocation', secretStorageLocation);
-    },
-  });
+  const { dir, filePath: tmpFile } = await writeSecureTempFile('litellm-key', `${secretName}.yaml`, secretYaml);
+  try {
+    const { stdout, stderr } = await execFileAsync('kubectl', ['apply', '-f', tmpFile], { env: kubeEnv, timeout: 30_000 });
+    if (stdout) logger.info(stdout.trim());
+    if (stderr) logger.warn(stderr.trim());
+  } finally {
+    await cleanupSecureTempDir(dir);
+  }
+  const location = `local-secret:services-dev/${secretName}`;
+  logger.info(`✓ LiteLLM key stored as Kubernetes Secret: ${location}`);
+  return location;
 }
 
 export const idpProvisionLitellmKeyModule = createBackendModule({
