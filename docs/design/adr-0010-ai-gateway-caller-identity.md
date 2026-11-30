@@ -47,9 +47,13 @@ Every caller therefore needs its own LiteLLM virtual key:
   LiteLLM pod, with alias `kagent-platform-agents`, into the `kagent-litellm`
   Secret, and the gateway-routed ModelConfigs read that Secret. The key is
   idempotent across re-runs, and `KAGENT_AGENTS_BUDGET_USD` optionally caps it.
-- **Apps scaffolded from `llm-app-langfuse` and `langgraph-agent`** need a key of
-  their own. Until their templates mint one, they get 401 through the gateway.
-  That's the next change.
+- **Apps scaffolded from `llm-app-langfuse` and `langgraph-agent`** get their own
+  key. Both templates run `idp:provision-litellm-key` (on by default, with a monthly
+  budget, default $50) and mount the key as `ANTHROPIC_API_KEY` from the
+  `<name>-litellm-key` Secret. Locally the action writes that Secret. On AWS it
+  writes Secrets Manager, and the template adds an ExternalSecret
+  (`services/<name>/secrets/litellm-key.yaml`) to its platform PR. LangGraph's
+  Ollama backend needs no key.
 - **Scaffolded agents** with `provisionLitellmKey=true` still use the shared
   ModelConfigs, so their spend lands on the platform key. A per-agent ModelConfig
   that reads the agent's own key is a follow-up.

@@ -69,7 +69,7 @@ spec:
           default: anthropic
           enum: [anthropic, ollama]
           enumNames:
-            - 'Anthropic (hosted — via the platform AI Gateway, no key needed)'
+            - 'Anthropic (hosted — via the platform AI Gateway, with its own LiteLLM key)'
             - 'Ollama (in-cluster, no API key — needs bootstrap-ai.sh --ollama)'
           description: >-
             Anthropic is the default so the golden path works before anybody tunes a
@@ -111,6 +111,20 @@ spec:
           default: 1.0
           minimum: 0
           maximum: 1
+        provisionLitellmKey:
+          title: Mint a LiteLLM key for this service
+          type: boolean
+          default: true
+          description: >-
+            Model calls through the AI Gateway carry the caller's own LiteLLM key, and LiteLLM
+            rejects calls without one (ADR-0010). This mints a virtual key with the budget below
+            and mounts it as ANTHROPIC_API_KEY. Needs the AI stack with LiteLLM (the default). Not used with the Ollama backend.
+        budgetUsd:
+          title: Monthly model spend budget (USD)
+          type: number
+          default: 50
+          minimum: 1
+          description: Once it is spent, LiteLLM refuses this service's model calls with 429.
 
     - title: Infrastructure
       properties:
@@ -228,6 +242,20 @@ spec:
       name: Resolve Platform URLs
       action: idp:platform-urls
 
+    # The AI Gateway forwards the caller's own key and LiteLLM checks it
+    # (ADR-0010), so the service needs a virtual key of its own. Locally the
+    # action writes the <name>-litellm-key Secret into services-dev; on AWS it
+    # writes Secrets Manager, and the ExternalSecret in the platform PR below
+    # syncs it. Runs before anything is published, so a LiteLLM failure stops
+    # the scaffold before a repo exists.
+    - id: provision-litellm-key
+      name: Mint LiteLLM virtual key
+      action: idp:provision-litellm-key
+      if: ${{ parameters.provisionLitellmKey and parameters.modelBackend !== 'ollama' }}
+      input:
+        serviceName: ${{ parameters.name }}
+        budgetUsd: ${{ parameters.budgetUsd }}
+
     - id: fetch-template
       name: Fetch Template
       action: fetch:template
@@ -328,6 +356,10 @@ spec:
           costCenter: ${{ parameters.costCenter | default("eng-platform") }}
           captureIo: ${{ parameters.captureIo }}
           sampleRate: ${{ parameters.sampleRate }}
+          # Renders secrets/litellm-key.yaml (an ExternalSecret) only for AWS
+          # scaffolds that minted a key.
+          litellmKey: ${{ parameters.provisionLitellmKey and parameters.modelBackend !== 'ollama' }}
+          deployTarget: ${{ parameters.deployTarget }}
           # Full ECR URI from the provision-ecr step. That step is guarded on
           # deployTarget == 'aws', so this renders empty for a local scaffold —
           # helm-values-aws.yaml still has to exist for the ApplicationSet.
@@ -377,8 +409,10 @@ spec:
     text:
       - title: Before it will answer a request
         content: |
-          No Anthropic API key is needed. Model calls route through the platform's AI Gateway,
-          which holds the provider credential — the agent answers as soon as it is deployed.
+          No Anthropic API key is needed. The template minted this agent its own LiteLLM virtual
+          key (`<name>-litellm-key`, mounted as `ANTHROPIC_API_KEY`), so it answers through the
+          AI Gateway as soon as it is deployed, with spend tracked against its budget. If you turned
+          that off, model calls get 401 until a key exists.
 
           Langfuse credentials are separate and already handled: `services-dev` carries the
           `idp.io/langfuse=enabled` label, so `./scripts/bootstrap-ai.sh --langfuse-keys-only`

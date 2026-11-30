@@ -47,9 +47,8 @@ metrics:
 # is missing, so an unconfigured secret is a degraded endpoint rather than a
 # crashloop that hides the real cause.
 #
-#   ${{ values.name }}-secrets  — optional, and no longer needed for Anthropic.
-#       Model calls go through the AI Gateway, which holds the provider key and
-#       injects it upstream. Keep this secret only for values of your own.
+#   ${{ values.name }}-secrets  — optional; for values of your own. The model
+#       key is not here: it comes from ${{ values.name }}-litellm-key (env below).
 #
 #   langfuse-otel               — LANGFUSE_OTLP_ENDPOINT + project key pair.
 #       Distributed by the platform to every namespace labelled
@@ -63,6 +62,17 @@ envFrom:
       optional: true
 
 env:
+  # The service's own LiteLLM virtual key (ADR-0010): the AI Gateway forwards
+  # it and LiteLLM authenticates the call, applies the budget and records the
+  # spend. Minted by the template into <name>-litellm-key (synced from Secrets
+  # Manager on AWS). optional: true so the pod still starts without it; model
+  # calls then get 401 from LiteLLM.
+  - name: ANTHROPIC_API_KEY
+    valueFrom:
+      secretKeyRef:
+        name: ${{ values.name }}-litellm-key
+        key: LITELLM_VIRTUAL_KEY
+        optional: true
   # Which model backend the graph uses. anthropic is the default so the golden
   # path works before anybody tunes a small model; ollama points at the shared
   # in-cluster server and needs no API key (bootstrap-ai.sh --ollama).

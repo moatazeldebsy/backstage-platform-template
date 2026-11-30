@@ -70,6 +70,17 @@ envFrom:
       optional: true
 
 env:
+  # The service's own LiteLLM virtual key (ADR-0010): the AI Gateway forwards
+  # it and LiteLLM authenticates the call, applies the budget and records the
+  # spend. Minted by the template into <name>-litellm-key (synced from Secrets
+  # Manager on AWS). optional: true so the pod still starts without it; model
+  # calls then get 401 from LiteLLM.
+  - name: ANTHROPIC_API_KEY
+    valueFrom:
+      secretKeyRef:
+        name: ${{ values.name }}-litellm-key
+        key: LITELLM_VIRTUAL_KEY
+        optional: true
   - name: LOG_LEVEL
     value: info
   - name: ENVIRONMENT

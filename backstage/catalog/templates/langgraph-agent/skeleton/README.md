@@ -40,7 +40,7 @@ check would bill continuously and take the pod down on a provider blip.
 | Variable | Default | Meaning |
 |---|---|---|
 | `ANTHROPIC_BASE_URL` | the AI Gateway | Where model calls go. Defaults to `http://ai-gateway.ml-platform.svc.cluster.local:3000`. Set it to `https://api.anthropic.com` to bypass the gateway (needed outside the cluster). |
-| `ANTHROPIC_API_KEY` | — | **Not required in-cluster.** The gateway holds the provider credential. Only needed when pointing `ANTHROPIC_BASE_URL` straight at Anthropic. |
+| `ANTHROPIC_API_KEY` | from `${{ values.name }}-litellm-key` | This service's **LiteLLM virtual key**, minted by the template with a monthly budget. The gateway forwards it and LiteLLM checks it: missing or wrong gives 401, over budget gives 429. Use a real `sk-ant-` key only when you point `ANTHROPIC_BASE_URL` straight at Anthropic. |
 | `ANTHROPIC_MODEL` | `${{ values.model }}` | Model id. Complete as written — never append a date suffix. |
 | `ANTHROPIC_EFFORT` | `${{ values.effort }}` | `low`–`max`. How much the model thinks before answering. |
 | `ANTHROPIC_MAX_TOKENS` | `8192` | Caps thinking **and** response text together. Raise it with effort. |
@@ -53,14 +53,16 @@ check would bill continuously and take the pod down on a provider blip.
 
 ## The two secrets
 
-**`${{ values.name }}-secrets` — yours.** The platform does not hold an Anthropic key on your
-behalf:
+**`${{ values.name }}-litellm-key` — this service's model key.** The template minted a LiteLLM
+virtual key for this service with a monthly budget, and the deployment mounts it as
+`ANTHROPIC_API_KEY`. Locally it's a Secret in `services-dev`. On AWS it lives in Secrets Manager
+(`idp-mvp/services/${{ values.name }}/LITELLM_VIRTUAL_KEY`) and an ExternalSecret syncs it.
+There's no `sk-ant-` value for you to create or rotate. If the service gets **401** from the
+gateway, the Secret is missing. If it gets **429**, the budget is spent: raise it on the LiteLLM
+Spend page.
 
-```bash
-kubectl create secret generic ${{ values.name }}-secrets \
-  --namespace services-dev \
-  --from-literal=ANTHROPIC_API_KEY=sk-ant-...
-```
+**`${{ values.name }}-secrets` — yours, optional.** For values of your own. It doesn't need a
+model key.
 
 **`langfuse-otel` — the platform's.** Copied into every namespace labelled
 `idp.io/langfuse=enabled`. `services-dev` already carries that label, so nothing is needed there.

@@ -47,8 +47,8 @@ podLabels:
 metrics:
   enabled: true
 
-# ${{ values.name }}-secrets is optional and no longer needed for Anthropic:
-# model calls go through the AI Gateway, which holds the provider key.
+# ${{ values.name }}-secrets is optional, for values of your own; the model key
+# comes from ${{ values.name }}-litellm-key (env below).
 # langfuse-otel is distributed by scripts/bootstrap-ai.sh to namespaces labelled
 # idp.io/langfuse=enabled. Both optional so a missing secret degrades one thing
 # instead of crashlooping the pod.
@@ -61,6 +61,17 @@ envFrom:
       optional: true
 
 env:
+  # The service's own LiteLLM virtual key (ADR-0010): the AI Gateway forwards
+  # it and LiteLLM authenticates the call, applies the budget and records the
+  # spend. Minted by the template into <name>-litellm-key (synced from Secrets
+  # Manager on AWS). optional: true so the pod still starts without it; model
+  # calls then get 401 from LiteLLM.
+  - name: ANTHROPIC_API_KEY
+    valueFrom:
+      secretKeyRef:
+        name: ${{ values.name }}-litellm-key
+        key: LITELLM_VIRTUAL_KEY
+        optional: true
   - name: LOG_LEVEL
     value: debug
   - name: ENVIRONMENT

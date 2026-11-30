@@ -56,7 +56,14 @@ CRD_CATALOG = "https://raw.githubusercontent.com/datreeio/CRDs-catalog/f1e7f6bc0
 
 # Form overrides where a template's defaults skip the step that writes to the
 # platform repo (flutter-app only opens its GitOps PR when web deploy is on).
-OVERRIDES = {"flutter-app": {"platforms": ["web"], "enableWebDeploy": True}}
+# The two LLM-app templates render for AWS: both helm-values files land either
+# way, and AWS also adds secrets/litellm-key.yaml, the ExternalSecret that
+# syncs the service's LiteLLM key, which only exists on that path.
+OVERRIDES = {
+    "flutter-app": {"platforms": ["web"], "enableWebDeploy": True},
+    "llm-app-langfuse": {"deployTarget": "aws"},
+    "langgraph-agent": {"deployTarget": "aws"},
+}
 
 # Where a template PR may add files, and what consumes each path.
 CONSUMED = [

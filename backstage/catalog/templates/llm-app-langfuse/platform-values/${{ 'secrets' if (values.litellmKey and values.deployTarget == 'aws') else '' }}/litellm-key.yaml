@@ -1,0 +1,25 @@
+# Syncs this service's LiteLLM virtual key from AWS Secrets Manager, where the
+# template's idp:provision-litellm-key step wrote it, into the Kubernetes
+# Secret the deployment mounts as ANTHROPIC_API_KEY (ADR-0010). Applied by the
+# idp-service-resources ApplicationSet (aws/argocd/app-of-apps.yaml). Only
+# rendered for AWS: locally the step writes the Secret directly.
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: ${{ values.name }}-litellm-key
+  namespace: services-dev
+  labels:
+    app.kubernetes.io/name: ${{ values.name }}
+    app.kubernetes.io/managed-by: backstage
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secretsmanager
+    kind: ClusterSecretStore
+  target:
+    name: ${{ values.name }}-litellm-key
+    creationPolicy: Owner
+  data:
+    - secretKey: LITELLM_VIRTUAL_KEY
+      remoteRef:
+        key: idp-mvp/services/${{ values.name }}/LITELLM_VIRTUAL_KEY

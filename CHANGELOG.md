@@ -10,6 +10,15 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **LLM-app templates mint their own LiteLLM key.** `llm-app-langfuse` and
+  `langgraph-agent` now run `idp:provision-litellm-key` (on by default, monthly
+  budget `budgetUsd`, default $50) and mount the key as `ANTHROPIC_API_KEY` from
+  the `<name>-litellm-key` Secret. Since ADR-0010 the AI gateway forwards each
+  caller's key, so without this their model calls got 401. On AWS the platform PR
+  also adds an ExternalSecret (`services/<name>/secrets/litellm-key.yaml`) that
+  syncs the key from Secrets Manager. LangGraph's Ollama backend skips the key.
+  `validate-platform-outputs.py` now renders both templates for AWS, so CI checks
+  the ExternalSecret too.
 - **Model calls carry the caller's own LiteLLM key (ADR-0010).** The AI gateway
   replaced every caller's key with LiteLLM's master key, so per-agent budgets were
   never applied and any pod that could reach the gateway could spend with no key.
@@ -17,9 +26,8 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no key gets 401, an over-budget key 429. The built-in agents use a platform key
   that `bootstrap-ai.sh` mints into the `kagent-litellm` Secret (optional cap
   `KAGENT_AGENTS_BUDGET_USD`), and the gateway pod holds no credentials any more.
-  **Until the next change, apps scaffolded from `llm-app-langfuse` or
-  `langgraph-agent` get 401 through the gateway**, because their templates don't
-  mint a key yet.
+  Apps scaffolded from `llm-app-langfuse` and `langgraph-agent` mint their own key:
+  see the next entry.
 
 ### Added
 

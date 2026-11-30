@@ -73,18 +73,18 @@ def get_client() -> anthropic.Anthropic:
     """Return the shared Anthropic client.
 
     Calls go through the platform's AI Gateway, not to api.anthropic.com
-    directly. The gateway holds the provider credential and injects it upstream,
-    so this service needs no `sk-ant-` key of its own — one fewer secret for
-    every team to create, hold and rotate, and one place where the platform can
-    see and attribute the spend.
+    directly. The provider credential stays with the platform: this service
+    presents its own LiteLLM virtual key (ANTHROPIC_API_KEY, minted by the
+    template into the <name>-litellm-key Secret). The gateway forwards it and
+    LiteLLM authenticates the call, applies the budget and records the spend
+    against this service (ADR-0010).
 
     `ANTHROPIC_BASE_URL` is passed explicitly rather than left to the SDK's
     environment handling, so the routing is visible in the code that does it.
 
-    The SDK still requires *some* api_key value client-side, hence the
-    placeholder. The gateway does not check it today; when inbound auth is
-    enabled it becomes the per-team virtual key and arrives through the same
-    optional secret.
+    The placeholder default only lets the client be constructed without the
+    Secret (tests, a pod that started before the key existed). Model calls made
+    with it get 401 from LiteLLM.
 
     Point `ANTHROPIC_BASE_URL` at https://api.anthropic.com and supply a real
     `ANTHROPIC_API_KEY` to bypass the gateway — useful for local development

@@ -84,9 +84,9 @@ def _model():
     from langchain_anthropic import ChatAnthropic
 
     # Through the platform's AI Gateway, not straight to api.anthropic.com. The
-    # gateway holds the provider credential and injects it upstream, so this
-    # service needs no `sk-ant-` key of its own — and every token it spends is
-    # visible in one place.
+    # provider credential stays with the platform; this service presents its own
+    # LiteLLM virtual key, so every token it spends is attributed to it and
+    # capped by its budget.
     #
     # base_url is passed explicitly rather than relying on the SDK picking an
     # environment variable up, so the routing is visible where it happens.
@@ -98,8 +98,10 @@ def _model():
             "ANTHROPIC_BASE_URL",
             "http://ai-gateway.ml-platform.svc.cluster.local:3000",
         ),
-        # The SDK requires a value client-side; the gateway does not check it
-        # today. It becomes the per-team virtual key when inbound auth lands.
+        # The service's own LiteLLM virtual key, minted by the template into the
+        # <name>-litellm-key Secret: the gateway forwards it and LiteLLM checks
+        # it and charges the spend to this service (ADR-0010). The placeholder
+        # only lets the client be built without it; calls then get 401.
         api_key=os.environ.get("ANTHROPIC_API_KEY", "via-ai-gateway"),
         temperature=0,
         max_tokens=1024,
