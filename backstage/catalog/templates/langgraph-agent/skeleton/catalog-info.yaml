@@ -17,6 +17,13 @@ metadata:
     # OTEL_SERVICE_NAME set in helm-values-*.yaml — that value is the Langfuse
     # trace tag the tab filters on.
     langfuse.com/service-name: "${{ values.name }}"
+{%- if values.litellmVirtualKeyId %}
+    # The service's LiteLLM virtual key (ADR-0010), set by the template's
+    # idp:provision-litellm-key step. LiteLLM's opaque token_id, never the raw
+    # key. Drives the Model spend card and the AI Governance scorecard checks.
+    backstage.io/litellm-virtual-key-id: "${{ values.litellmVirtualKeyId }}"
+    idp.io/litellm-budget-usd: "${{ values.litellmBudgetUsd }}"
+{%- endif %}
   links:
     # Absolute, like the Grafana and ArgoCD links below. A relative URL such as
     # /langfuse fails catalog validation outright ("expected a string that is a

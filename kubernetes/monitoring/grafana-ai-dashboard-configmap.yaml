@@ -194,10 +194,236 @@ data:
                         "noValue": "0"
                     }
                 }
+            },
+            {
+                "id": 7,
+                "type": "row",
+                "title": "Model spend by key (LiteLLM)",
+                "collapsed": false,
+                "gridPos": {
+                    "h": 1,
+                    "w": 24,
+                    "x": 0,
+                    "y": 20
+                },
+                "panels": []
+            },
+            {
+                "id": 8,
+                "title": "Spend per hour by key (USD)",
+                "type": "timeseries",
+                "datasource": {
+                    "type": "prometheus",
+                    "uid": "prometheus"
+                },
+                "description": "LiteLLM's per-key spend. The key alias is the service name for keys the templates mint. Counters reset when LiteLLM restarts, so read trends here; the authoritative running total is on the service's Backstage page (LiteLLM /key/info).",
+                "gridPos": {
+                    "h": 8,
+                    "w": 12,
+                    "x": 0,
+                    "y": 21
+                },
+                "targets": [
+                    {
+                        "expr": "sum by (api_key_alias) (increase(litellm_spend_metric_total{api_key_alias=~\"$key\"}[1h]))",
+                        "refId": "A",
+                        "legendFormat": "{{api_key_alias}}"
+                    }
+                ],
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "currencyUSD",
+                        "custom": {
+                            "lineWidth": 2
+                        },
+                        "noValue": "0"
+                    }
+                }
+            },
+            {
+                "id": 9,
+                "title": "Budget used by key",
+                "type": "bargauge",
+                "datasource": {
+                    "type": "prometheus",
+                    "uid": "prometheus"
+                },
+                "description": "1 - remaining / max budget, as LiteLLM last reported it. LiteLLM updates the remaining-budget gauge on successful calls only, so a key that is already over budget can read low here; its rejected calls show in the panel below.",
+                "gridPos": {
+                    "h": 8,
+                    "w": 12,
+                    "x": 12,
+                    "y": 21
+                },
+                "targets": [
+                    {
+                        "expr": "max by (api_key_alias) (1 - litellm_remaining_api_key_budget_metric{api_key_alias=~\"$key\"} / litellm_api_key_max_budget_metric{api_key_alias=~\"$key\"})",
+                        "refId": "A",
+                        "legendFormat": "{{api_key_alias}}",
+                        "instant": true
+                    }
+                ],
+                "options": {
+                    "orientation": "horizontal",
+                    "displayMode": "gradient",
+                    "reduceOptions": {
+                        "calcs": [
+                            "lastNotNull"
+                        ]
+                    }
+                },
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "percentunit",
+                        "min": 0,
+                        "max": 1,
+                        "thresholds": {
+                            "mode": "absolute",
+                            "steps": [
+                                {
+                                    "color": "green",
+                                    "value": null
+                                },
+                                {
+                                    "color": "orange",
+                                    "value": 0.8
+                                },
+                                {
+                                    "color": "red",
+                                    "value": 1
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "id": 10,
+                "title": "Requests by key and model",
+                "type": "timeseries",
+                "datasource": {
+                    "type": "prometheus",
+                    "uid": "prometheus"
+                },
+                "gridPos": {
+                    "h": 8,
+                    "w": 12,
+                    "x": 0,
+                    "y": 29
+                },
+                "targets": [
+                    {
+                        "expr": "sum by (api_key_alias, model) (rate(litellm_requests_metric_total{api_key_alias=~\"$key\"}[5m]))",
+                        "refId": "A",
+                        "legendFormat": "{{api_key_alias}} · {{model}}"
+                    }
+                ],
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "reqps",
+                        "custom": {
+                            "lineWidth": 2
+                        },
+                        "noValue": "0"
+                    }
+                }
+            },
+            {
+                "id": 11,
+                "title": "Tokens per hour by key",
+                "type": "timeseries",
+                "datasource": {
+                    "type": "prometheus",
+                    "uid": "prometheus"
+                },
+                "gridPos": {
+                    "h": 8,
+                    "w": 12,
+                    "x": 12,
+                    "y": 29
+                },
+                "targets": [
+                    {
+                        "expr": "sum by (api_key_alias) (increase(litellm_total_tokens_metric_total{api_key_alias=~\"$key\"}[1h]))",
+                        "refId": "A",
+                        "legendFormat": "{{api_key_alias}}"
+                    }
+                ],
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "short",
+                        "custom": {
+                            "lineWidth": 2
+                        },
+                        "noValue": "0"
+                    }
+                }
+            },
+            {
+                "id": 12,
+                "title": "Rejected calls by key (429 = budget spent)",
+                "type": "timeseries",
+                "datasource": {
+                    "type": "prometheus",
+                    "uid": "prometheus"
+                },
+                "description": "LiteLLM's failed requests per key and HTTP status. 429 with BudgetExceededError means the key's budget is spent.",
+                "gridPos": {
+                    "h": 8,
+                    "w": 24,
+                    "x": 0,
+                    "y": 37
+                },
+                "targets": [
+                    {
+                        "expr": "sum by (api_key_alias, exception_status) (increase(litellm_proxy_failed_requests_metric_total{api_key_alias=~\"$key\"}[1h]))",
+                        "refId": "A",
+                        "legendFormat": "{{api_key_alias}} · {{exception_status}}"
+                    }
+                ],
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "short",
+                        "custom": {
+                            "lineWidth": 2,
+                            "drawStyle": "bars"
+                        },
+                        "noValue": "0"
+                    }
+                }
             }
         ],
         "refresh": "30s",
         "templating": {
-            "list": []
+            "list": [
+                {
+                    "name": "key",
+                    "label": "LiteLLM key",
+                    "type": "query",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "query": {
+                        "query": "label_values(litellm_requests_metric_total, api_key_alias)",
+                        "refId": "key"
+                    },
+                    "definition": "label_values(litellm_requests_metric_total, api_key_alias)",
+                    "refresh": 2,
+                    "includeAll": true,
+                    "multi": true,
+                    "allValue": ".*",
+                    "current": {
+                        "selected": true,
+                        "text": [
+                            "All"
+                        ],
+                        "value": [
+                            "$__all"
+                        ]
+                    },
+                    "sort": 1
+                }
+            ]
         }
     }

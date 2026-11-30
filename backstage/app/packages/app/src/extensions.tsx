@@ -15,6 +15,7 @@ import {
   visibleChecks,
 } from './scorecard';
 import { firstMatch } from './pick';
+import { budgetStatus, grafanaSpendUrl, parseKeyInfo, type KeySpend } from './litellmKeySpend';
 import {
   describeAgentFailure,
   describeHumanInputRequest,
@@ -28,7 +29,7 @@ import { CATALOG_FILTER_EXISTS } from '@backstage/catalog-client';
 import {
   showScorecard, showSecurity, showDatadog, showTrivy, showOnCall,
   showGrafana, showJira, showDora, showBudget, showSlo, showLangfuse,
-  showIncidents, showLambdaTest,
+  showIncidents, showLambdaTest, ANNOTATION,
 } from './entityFilters';
 import { useApi, fetchApiRef, configApiRef, identityApiRef } from '@backstage/core-plugin-api';
 import type { FetchApi } from '@backstage/core-plugin-api';
@@ -8424,6 +8425,88 @@ const litellmSpendPage = PageBlueprint.make({
 // read from /metrics/daily: that endpoint aggregates per model and per day with
 // no tag dimension, so it cannot answer "this service only".
 
+// ── Model spend card — this service's own LiteLLM key ─────────────────────────
+// Every model caller presents its own LiteLLM virtual key (ADR-0010). The
+// templates record its opaque token_id in backstage.io/litellm-virtual-key-id;
+// this reads LiteLLM's /key/info for it through the GET-only /litellm proxy,
+// which injects the master key server-side. /key/info is LiteLLM's database,
+// so it is the authoritative running total; the Grafana panels it links to
+// show trends. Renders nothing for an entity without the annotation.
+const BUDGET_COLORS = { none: '#1976d2', ok: '#2e7d32', warn: '#ef6c00', exhausted: '#c62828' } as const;
+
+function ModelSpendCard() {
+  const { entity } = useEntity();
+  const fetchApi = useApi(fetchApiRef);
+  const configApi = useApi(configApiRef);
+  const aiEnabled = useAiStackEnabled();
+  const base = configApi.getString('backend.baseUrl');
+  const grafanaUrl = configApi.getOptionalString('externalLinks.grafana') ?? 'http://grafana.idp.local';
+  const tokenId = entity.metadata.annotations?.[ANNOTATION.LITELLM_KEY_ID];
+
+  const [spend, setSpend] = useState<KeySpend | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!tokenId || !aiEnabled) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchApi.fetch(`${base}/api/proxy/litellm/key/info?key=${encodeURIComponent(tokenId)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const parsed = parseKeyInfo(await res.json());
+        if (!parsed) throw new Error('unexpected /key/info response');
+        if (!cancelled) setSpend(parsed);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [tokenId, aiEnabled, base, fetchApi]);
+
+  if (!tokenId || !aiEnabled) return null;
+  if (error) {
+    return (
+      <Paper style={{ padding: '8px 16px', marginBottom: 16, background: '#fff8e1', border: '1px solid #ffe082' }}>
+        <Typography variant="body2">
+          Couldn't read this service's model spend from LiteLLM ({error}). A 404 means the key no longer
+          exists in LiteLLM; a 401 means <code>LITELLM_MASTER_KEY</code> is not set for Backstage.
+        </Typography>
+      </Paper>
+    );
+  }
+  if (!spend) return <LinearProgress style={{ marginBottom: 16 }} />;
+
+  const { level, usedRatio } = budgetStatus(spend.spend, spend.maxBudget);
+  const color = BUDGET_COLORS[level];
+  const alias = spend.alias ?? entity.metadata.name;
+  return (
+    <Paper style={{ padding: '16px 20px', marginBottom: 24, borderTop: `4px solid ${color}` }}>
+      <Box display="flex" alignItems="baseline" style={{ gap: 16, flexWrap: 'wrap' }}>
+        <Typography variant="caption" color="textSecondary" style={{ fontWeight: 600 }}>Model spend (LiteLLM key {alias})</Typography>
+        <Box flex={1} />
+        <a href={grafanaSpendUrl(grafanaUrl, alias)} target="_blank" rel="noopener noreferrer">Trends in Grafana</a>
+        <a href="/litellm-spend">All keys</a>
+      </Box>
+      <Typography variant="h4" style={{ fontWeight: 300, color, margin: '4px 0' }}>
+        {fmtCost(spend.spend)}
+        <Typography component="span" variant="body1" color="textSecondary">
+          {spend.maxBudget ? ` of ${fmtCost(spend.maxBudget)} budget` : ' (no budget set)'}
+        </Typography>
+      </Typography>
+      {usedRatio !== null && (
+        <LinearProgress variant="determinate" value={Math.min(100, usedRatio * 100)}
+          style={{ height: 8, borderRadius: 4, margin: '8px 0' }} />
+      )}
+      <Typography variant="caption" color="textSecondary">
+        {level === 'exhausted' && 'Budget spent: LiteLLM is refusing this service\'s model calls with 429. '}
+        {level === 'warn' && 'Over 80% of the budget is used. '}
+        {spend.budgetResetAt ? `Budget resets ${new Date(spend.budgetResetAt).toLocaleDateString()}. ` : ''}
+        {spend.expires ? `Key expires ${new Date(spend.expires).toLocaleDateString()}.` : ''}
+      </Typography>
+    </Paper>
+  );
+}
+
 function LangfuseEntityContent() {
   const { entity } = useEntity();
   const fetchApi = useApi(fetchApiRef);
@@ -8508,6 +8591,7 @@ function LangfuseEntityContent() {
 
   return (
     <Content>
+      <ModelSpendCard />
       {status === 'loading' && <Progress />}
       {status === 'error' && (
         <Paper style={{ padding: '8px 16px', marginBottom: 16, background: '#ffebee', border: '1px solid #ef9a9a' }}>

@@ -43,6 +43,9 @@ export const ANNOTATION = {
   DD_SLO_ID: 'datadoghq.com/slo-id',
   // AI/ML
   LANGFUSE_SERVICE: 'langfuse.com/service-name',
+  // The opaque LiteLLM token_id (never the raw key) the templates record when
+  // they mint a service its virtual key; the Model spend card reads it.
+  LITELLM_KEY_ID: 'backstage.io/litellm-virtual-key-id',
   MODEL_NAME: 'idp.io/model-name',
   // Cost
   COST_BUDGET: 'idp.io/cost-budget-monthly-usd',
@@ -189,7 +192,9 @@ export const showLambdaTest = (e: Entity): boolean =>
 
 export const showLangfuse = (e: Entity): boolean =>
   isComponent(e) &&
-  (hasAnnotation(e, ANNOTATION.LANGFUSE_SERVICE) || isAnyType(e, ...AI_TYPES));
+  (hasAnnotation(e, ANNOTATION.LANGFUSE_SERVICE) ||
+    hasAnnotation(e, ANNOTATION.LITELLM_KEY_ID) ||
+    isAnyType(e, ...AI_TYPES));
 
 export const showMlflow = (e: Entity): boolean =>
   isComponent(e) &&

@@ -249,6 +249,12 @@ spec:
       input:
         url: ./skeleton
         values:
+          # The minted key's opaque token_id and budget, '' when no key was
+          # minted, so catalog-info.yaml can gate the annotations on truthiness.
+          # They drive the entity page's Model spend card and the
+          # has-litellm-virtual-key / has-budget-configured scorecard checks.
+          litellmVirtualKeyId: ${{ steps['provision-litellm-key'].output.virtualKeyAnnotationValue | default('') }}
+          litellmBudgetUsd: ${{ steps['provision-litellm-key'].output.budgetUsd | default('') }}
           name: ${{ parameters.name }}
           description: ${{ parameters.description }}
           owner: ${{ parameters.owner }}
@@ -326,6 +332,9 @@ spec:
           backstage.io/source-location: ${{ parameters.repoUrl }}
           backstage.io/techdocs-ref: dir:.
           langfuse.com/service-name: ${{ parameters.name }}
+          # Empty when no key was minted; an empty annotation reads as absent.
+          backstage.io/litellm-virtual-key-id: ${{ steps['provision-litellm-key'].output.virtualKeyAnnotationValue | default('') }}
+          idp.io/litellm-budget-usd: ${{ steps['provision-litellm-key'].output.budgetUsd | default('') }}
 
     - id: fetch-platform-values
       name: Prepare Platform GitOps Values
