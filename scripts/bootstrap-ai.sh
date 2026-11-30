@@ -557,6 +557,7 @@ if $DESTROY; then
   kubectl delete -f "${REPO_ROOT}/kubernetes/kagent/modelconfig-bedrock.yaml" 2>/dev/null || true
   helm uninstall agent-event-router --namespace services-dev 2>/dev/null || true
   kubectl delete secret kagent-anthropic -n kagent 2>/dev/null || true
+  kubectl delete secret kagent-litellm -n kagent 2>/dev/null || true
   kubectl delete secret kagent-openai -n kagent 2>/dev/null || true
   # LiteLLM (ADR-0008) — torn down unconditionally, same reasoning as Ollama
   # above: it's opt-in on local but must not be left behind after --destroy.
@@ -882,10 +883,10 @@ if [[ -z "${ANTHROPIC_API_KEY:-}" || "${ANTHROPIC_API_KEY:-}" == "REPLACE_ME" ]]
 fi
 # Required only when LiteLLM is actually being deployed — a masterkey-free
 # LiteLLM proxy has no inbound auth at all, which is a real misconfiguration,
-# not a gracefully-degrading one (unlike the optional ai-gateway/litellm-keys
-# Secret itself, see the envFrom comment in kubernetes/ml-platform/litellm.yaml).
-# Locally the key is only LiteLLM's own inbound auth (what the gateway presents
-# to it), with no external service behind it, so a missing one is generated and
+# not a gracefully-degrading one (see the envFrom comment in
+# kubernetes/ml-platform/litellm.yaml). Locally the key is only LiteLLM's own
+# admin auth (it mints virtual keys, including the agents' key), with no
+# external service behind it, so a missing one is generated and
 # saved to local/.env rather than failing a default install. AWS still requires
 # it to be set in Secrets Manager.
 if [[ "$LITELLM" == "true" && "$DEPLOY_MODE" == "local" && \
@@ -1279,8 +1280,8 @@ check "Secret kagent-anthropic ready"
 # DATABASE_URL (virtual keys / budget enforcement don't work without one —
 # discovered via "Not connected to DB!" on a real /ui login attempt), all in
 # one Secret since kubernetes/ml-platform/litellm.yaml's envFrom reads all
-# three. agentgateway also mounts this Secret (optional: true) purely for
-# $LITELLM_MASTER_KEY, to authenticate its own calls into LiteLLM.
+# three. agentgateway no longer reads it: model calls carry the caller's own
+# LiteLLM key (ADR-0010), and the agents' key is minted in the LiteLLM step.
 #
 # Only created when --litellm is set (or defaulted on for --aws) — on local
 # without the flag, model traffic through the AI Gateway is expected to fail
@@ -1295,19 +1296,6 @@ if [[ "$LITELLM" == "true" ]] && kubectl get namespace ml-platform &>/dev/null; 
     --from-literal=DATABASE_URL="${DATABASE_URL:-}" \
     --dry-run=client -o yaml | kubectl apply -f -
   check "Secret litellm-keys ready"
-elif kubectl get namespace ml-platform &>/dev/null \
-     && ! kubectl get secret litellm-keys -n ml-platform &>/dev/null; then
-  # --skip-litellm: agentgateway treats an unset $LITELLM_MASTER_KEY in its
-  # config as a fatal startup error, so without this the gateway crash-loops
-  # and agents lose their tools too, not just their model. A placeholder keeps
-  # the gateway up with model calls failing upstream. Never overwrites a real
-  # Secret left by an earlier --litellm run.
-  info "Creating placeholder litellm-keys secret so the AI Gateway can start without LiteLLM..."
-  kubectl create secret generic litellm-keys \
-    --namespace ml-platform \
-    --from-literal=LITELLM_MASTER_KEY="litellm-not-deployed" \
-    --dry-run=client -o yaml | kubectl apply -f -
-  check "Placeholder secret litellm-keys ready (model calls will fail until --litellm)"
 fi
 
 # Create OpenAI secret if API key is provided
@@ -1680,10 +1668,74 @@ if [[ "$LITELLM" == "true" ]]; then
     kubectl set env deployment/backstage -n backstage "LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}" >/dev/null
     check "LITELLM_MASTER_KEY set on the Backstage deployment"
   fi
+
+  # The built-in agents' own LiteLLM virtual key (ADR-0010). The AI Gateway
+  # no longer substitutes the master key, so every caller presents its own
+  # key and LiteLLM authenticates it, applies its budget and records its spend.
+  # The agents' ModelConfigs read this from the kagent-litellm Secret.
+  #
+  # Runs inside the LiteLLM pod, using that pod's own master key, so this
+  # script never handles the master key. The current key goes in on stdin and
+  # the result comes back on stdout, and neither is printed. Idempotent: a key
+  # LiteLLM still accepts is reused (and its budget updated); otherwise any
+  # key with the same alias is deleted and a new one minted.
+  # KAGENT_AGENTS_BUDGET_USD (optional) caps all built-in agents together.
+  _ensure_agents_litellm_key() {
+    local current new_key
+    current=$(kubectl get secret kagent-litellm -n kagent -o jsonpath='{.data.ANTHROPIC_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
+    new_key=$(printf '%s' "$current" | kubectl exec -i -n ml-platform deploy/litellm -- \
+      python3 -c '
+import json, os, sys, urllib.error, urllib.parse, urllib.request
+base, alias = "http://localhost:4000", "kagent-platform-agents"
+budget = sys.argv[1] if len(sys.argv) > 1 else ""
+current = sys.stdin.read().strip()
+def call(path, body=None):
+    req = urllib.request.Request(base + path,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Authorization": "Bearer " + os.environ["LITELLM_MASTER_KEY"],
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+if current.startswith("sk-"):
+    try:
+        call("/key/info?key=" + urllib.parse.quote(current))
+        if budget:
+            call("/key/update", {"key": current, "max_budget": float(budget)})
+        print(current)
+        sys.exit(0)
+    except urllib.error.HTTPError:
+        pass
+try:
+    call("/key/delete", {"key_aliases": [alias]})
+except urllib.error.HTTPError:
+    pass
+body = {"key_alias": alias, "metadata": {"owner": "platform", "purpose": "built-in KAgent agents"}}
+if budget:
+    body["max_budget"] = float(budget)
+print(call("/key/generate", body)["key"])
+' "${KAGENT_AGENTS_BUDGET_USD:-}") || return 1
+    [[ "$new_key" == sk-* ]] || return 1
+    printf '%s' "$new_key" | kubectl create secret generic kagent-litellm -n kagent \
+      --from-file=ANTHROPIC_API_KEY=/dev/stdin --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  }
+  if _ensure_agents_litellm_key; then
+    check "Secret kagent-litellm ready (the built-in agents' LiteLLM key${KAGENT_AGENTS_BUDGET_USD:+, budget \$${KAGENT_AGENTS_BUDGET_USD}})"
+  else
+    warn "Could not mint the agents' LiteLLM key. Agents will get 401 from LiteLLM until it exists."
+    warn "  Check: kubectl logs -n ml-platform deploy/litellm, then re-run bootstrap-ai.sh"
+  fi
 else
   if [[ "$DEPLOY_MODE" == "local" ]]; then
     info "Skipping LiteLLM (--skip-litellm)."
     info "  Without it, the AI Gateway's model traffic fails upstream — MCP tools still work."
+  fi
+  # The ModelConfigs reference kagent-litellm, and an Agent whose ModelConfig
+  # names a missing Secret never starts. A placeholder keeps the agents (and
+  # their MCP tools) up; model calls fail, as they always have without LiteLLM.
+  if ! kubectl get secret kagent-litellm -n kagent >/dev/null 2>&1; then
+    kubectl create secret generic kagent-litellm -n kagent \
+      --from-literal=ANTHROPIC_API_KEY=litellm-not-deployed --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    check "Placeholder secret kagent-litellm (model calls fail until --litellm)"
   fi
 fi
 timer_end "3a-ter. LiteLLM"

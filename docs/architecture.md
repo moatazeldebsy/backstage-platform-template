@@ -26,6 +26,9 @@ Recorded as ADRs under `docs/design/`, so the reasoning survives the decision:
   why Bedrock was wired via LiteLLM instead of agentgateway's own native
   `provider: bedrock` path, the empirical spike that ruled out `provider: openAI`
   in favor of `provider: anthropic` + `baseUrl`, and why it's opt-in on local.
+- [ADR-0010: Model calls carry the caller's own LiteLLM key](design/adr-0010-ai-gateway-caller-identity.md) —
+  why the gateway forwards each caller's virtual key instead of the master key, the
+  live evidence, and why gateway-native keys were not chosen.
 - [ADR-0006: Engineering Intelligence](design/adr-0006-engineering-intelligence.md) —
   why the scoring engine is a standalone package rather than a fourth scorecard, why
   it persists its own snapshots, and why unmeasurable dimensions report no number.

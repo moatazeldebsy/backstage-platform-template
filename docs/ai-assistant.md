@@ -95,8 +95,14 @@ Every ModelConfig points at the AI Gateway, which forwards model calls to
 **LiteLLM** (`kubernetes/ml-platform/litellm.yaml`). LiteLLM holds the provider
 keys (and Bedrock credentials on AWS) and adds virtual keys and spend tracking,
 shown on the **LiteLLM Spend** page. It's on by default; with `--skip-litellm`
-tools still work but model calls fail. See
-[ADR-0007](design/adr-0007-ai-gateway.md) and [ADR-0008](design/adr-0008-litellm-multiprovider-gateway.md).
+tools still work but model calls fail.
+
+The gateway forwards the **caller's own LiteLLM key**, and LiteLLM checks it: no
+key or a bad key gets 401, an over-budget key 429. The built-in agents share one
+platform key, which `bootstrap-ai.sh` mints into the `kagent-litellm` Secret
+(alias `kagent-platform-agents`, optional cap `KAGENT_AGENTS_BUDGET_USD`). See
+[ADR-0007](design/adr-0007-ai-gateway.md), [ADR-0008](design/adr-0008-litellm-multiprovider-gateway.md)
+and [ADR-0010](design/adr-0010-ai-gateway-caller-identity.md).
 
 ### Self-hosted models (no API key)
 
@@ -242,6 +248,7 @@ in `scripts/lib.sh`, writes the list.
 |---|---|
 | An AI page is missing from the sidebar | Run `./scripts/bootstrap-ai.sh`, then `--start-backstage`. If `app-config.ai.yaml` doesn't exist, run either bootstrap script to generate it |
 | "AI assistant did not respond (no session created)" | `kubectl get po -n kagent`; `curl http://kagent.idp.local/api/sessions` |
+| Agents answer with a 401 / "authentication" error | The `kagent-litellm` key is missing or was deleted from LiteLLM. Re-run `./scripts/bootstrap-ai.sh` to mint it again |
 | "No description available" on agent tools | A tool in the agent's `toolNames` isn't served by any healthy gateway target. Check `kubectl logs -n ml-platform deploy/ai-gateway` and <http://ai-gateway.idp.local/ui> |
 | "No metrics found for …" | The service has no `ServiceMonitor`, or Prometheus hasn't discovered it (`http://prometheus.idp.local/targets`) |
 | AI Search returns 503 | `VOYAGE_API_KEY` missing; add it and restart Backstage |

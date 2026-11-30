@@ -6,7 +6,7 @@ metadata:
 spec:
   provider: Anthropic
   model: claude-sonnet-bedrock
-  apiKeySecret: kagent-anthropic
+  apiKeySecret: kagent-litellm
   apiKeySecretKey: ANTHROPIC_API_KEY
   # Routed through the AI Gateway, same as every other ModelConfig here — but
   # this model name only resolves because LiteLLM sits behind the gateway
@@ -21,8 +21,9 @@ spec:
   # LiteLLM is what actually knows to route "claude-sonnet-bedrock" to
   # Bedrock instead of to Anthropic directly.
   #
-  # apiKeySecret is deliberately kept, same as the other ModelConfigs — see
-  # their comments. It is not used to reach Bedrock at all; Bedrock access is
-  # IRSA-based (terraform/iam-litellm-bedrock.tf), held entirely by LiteLLM.
+  # apiKeySecret is the agents' LiteLLM virtual key, same as the other
+  # ModelConfigs: it authenticates the call to LiteLLM and carries the spend.
+  # It is not used to reach Bedrock at all; Bedrock access is IRSA-based
+  # (terraform/iam-litellm-bedrock.tf), held entirely by LiteLLM.
   anthropic:
     baseUrl: http://ai-gateway.ml-platform.svc.cluster.local:3000

@@ -168,11 +168,16 @@ data:
     # ("anthropic_messages() missing 1 required positional argument:
     # 'max_tokens'"). Only provider: anthropic round-trips cleanly.
     #
-    # The apiKey values below expand from the pod environment (the LiteLLM
-    # master key, from the `litellm-keys` Secret). agentgateway refuses to
-    # start if a referenced variable is unset, so bootstrap-ai.sh always
-    # creates that Secret: the real key when LiteLLM is deployed, a placeholder
-    # under --skip-litellm (gateway up, MCP tools fine, model calls fail).
+    # No apiKey on these entries, on purpose (ADR-0010). With no backend key
+    # configured, agentgateway forwards the caller's own x-api-key or
+    # Authorization header to LiteLLM unchanged, and LiteLLM authenticates it:
+    # no key or a bad key is a 401, an over-budget virtual key a 429, and spend
+    # is attributed to the caller's key. These entries used to send LiteLLM's
+    # master key instead, which made every per-agent and per-app budget
+    # nominal and let any caller spend with no key at all. Every caller now
+    # needs its own LiteLLM virtual key: the built-in agents use the platform
+    # key bootstrap-ai.sh mints into the kagent-litellm Secret (see the
+    # ModelConfigs in kubernetes/kagent/).
     #
     # WARNING: agentgateway expands dollar-prefixed variables anywhere in this
     # file, comments included. Never write a variable with its dollar sign in a
@@ -215,17 +220,14 @@ data:
         - name: claude-haiku-4-5-20251001
           provider: anthropic
           params:
-            apiKey: "$LITELLM_MASTER_KEY"
             baseUrl: "http://litellm.ml-platform.svc.cluster.local:4000"
         - name: claude-sonnet-4-6
           provider: anthropic
           params:
-            apiKey: "$LITELLM_MASTER_KEY"
             baseUrl: "http://litellm.ml-platform.svc.cluster.local:4000"
         - name: claude-opus-4-8
           provider: anthropic
           params:
-            apiKey: "$LITELLM_MASTER_KEY"
             baseUrl: "http://litellm.ml-platform.svc.cluster.local:4000"
         # Bedrock, via the same LiteLLM proxy. AWS only in practice — see
         # kubernetes/ml-platform/litellm.yaml's model_list comment on why this
@@ -233,14 +235,12 @@ data:
         - name: claude-sonnet-bedrock
           provider: anthropic
           params:
-            apiKey: "$LITELLM_MASTER_KEY"
             baseUrl: "http://litellm.ml-platform.svc.cluster.local:4000"
         # Catch-all: a ModelConfig naming a model not listed above still routes
         # instead of 404ing. Model ids change faster than this file does.
         - name: "*"
           provider: anthropic
           params:
-            apiKey: "$LITELLM_MASTER_KEY"
             baseUrl: "http://litellm.ml-platform.svc.cluster.local:4000"
 
     mcp:
@@ -489,17 +489,9 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
-          # agentgateway treats an unset $LITELLM_MASTER_KEY in its config as a
-          # fatal startup error, so this Secret must exist before the pod starts.
-          # bootstrap-ai.sh creates it with the real key when LiteLLM is
-          # deployed (the default) and with a placeholder under --skip-litellm,
-          # so the gateway still serves MCP tools and only /v1/messages fails.
-          # optional: true only avoids a stuck ContainerCreating; it does not
-          # make a missing key safe.
-          envFrom:
-            - secretRef:
-                name: litellm-keys
-                optional: true
+          # No credentials in this pod: model calls carry the caller's own
+          # LiteLLM key (ADR-0010). It used to mount the whole litellm-keys
+          # Secret, the master key and the real Anthropic key included.
           volumeMounts:
             - name: config
               mountPath: /config

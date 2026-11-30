@@ -8,6 +8,19 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **Model calls carry the caller's own LiteLLM key (ADR-0010).** The AI gateway
+  replaced every caller's key with LiteLLM's master key, so per-agent budgets were
+  never applied and any pod that could reach the gateway could spend with no key.
+  The gateway now forwards the caller's key unchanged and LiteLLM authenticates it:
+  no key gets 401, an over-budget key 429. The built-in agents use a platform key
+  that `bootstrap-ai.sh` mints into the `kagent-litellm` Secret (optional cap
+  `KAGENT_AGENTS_BUDGET_USD`), and the gateway pod holds no credentials any more.
+  **Until the next change, apps scaffolded from `llm-app-langfuse` or
+  `langgraph-agent` get 401 through the gateway**, because their templates don't
+  mint a key yet.
+
 ### Added
 
 - **NetworkPolicies for `kagent` and `ml-platform`.** Any pod in the cluster

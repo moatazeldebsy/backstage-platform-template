@@ -81,7 +81,7 @@ The authoritative list; other pages defer to it.
 | `--adp` | off | Add the [Agentic Development Platform](agentic-platform.md) and its approval gate |
 | `--ollama` | off | Deploy a local Ollama model so agents can run without `ANTHROPIC_API_KEY` |
 | `--skip-gateway` | — | Skip the AI Gateway. Agents then have **no tools and no model**; only for debugging MCP servers ([ADR-0007](design/adr-0007-ai-gateway.md)) |
-| `--skip-litellm` | — | Skip LiteLLM. Tools still work; every model call fails ([ADR-0008](design/adr-0008-litellm-multiprovider-gateway.md)). Needs `LITELLM_MASTER_KEY` when on (generated locally) |
+| `--skip-litellm` | — | Skip LiteLLM. Tools still work; every model call fails ([ADR-0008](design/adr-0008-litellm-multiprovider-gateway.md)). Needs `LITELLM_MASTER_KEY` when on (generated locally). With LiteLLM on, it mints the built-in agents' own virtual key into the `kagent-litellm` Secret (ADR-0010). Set `KAGENT_AGENTS_BUDGET_USD` to cap their combined spend |
 | `--skip-langfuse` | — | Skip Langfuse tracing (saves ~2 GB and 6 pods) |
 | `--langfuse-keys-only` | — | Copy Langfuse keys to namespaces labelled `idp.io/langfuse=enabled`; deploy nothing |
 | `--skip-mlflow` / `--skip-mcp` / `--skip-kagent` | — | Skip MLflow / the MCP servers / KAgent |
