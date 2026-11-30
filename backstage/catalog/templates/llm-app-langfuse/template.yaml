@@ -62,17 +62,18 @@ spec:
         model:
           title: Claude Model
           type: string
-          default: claude-opus-5
+          default: claude-opus-4-8
           description: >
-            Opus 5 is the current default for complex work. Sonnet 5 trades some capability for
-            cost; Haiku 4.5 is for simple, latency-sensitive calls.
+            The models the platform's LiteLLM serves (kubernetes/ml-platform/litellm.yaml); CI
+            fails if this list offers one it doesn't. Opus for complex work, Sonnet trades some
+            capability for cost, Haiku for simple, latency-sensitive calls.
           enum:
-            - claude-opus-5
-            - claude-sonnet-5
-            - claude-haiku-4-5
+            - claude-opus-4-8
+            - claude-sonnet-4-6
+            - claude-haiku-4-5-20251001
           enumNames:
-            - Claude Opus 5 (most capable)
-            - Claude Sonnet 5 (balanced)
+            - Claude Opus 4.8 (most capable)
+            - Claude Sonnet 4.6 (balanced)
             - Claude Haiku 4.5 (fastest, cheapest)
         effort:
           title: Effort Level
@@ -80,8 +81,9 @@ spec:
           default: medium
           description: >
             How much the model thinks before answering. Raise it for hard reasoning, lower it for
-            latency-sensitive endpoints.
-          enum: [low, medium, high, xhigh, max]
+            latency-sensitive endpoints. These four levels work on every model above; Opus also
+            accepts xhigh, which you can set later through ANTHROPIC_EFFORT.
+          enum: [low, medium, high, max]
         captureIo:
           title: Capture prompt and completion text in traces
           type: boolean

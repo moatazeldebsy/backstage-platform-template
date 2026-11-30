@@ -56,11 +56,11 @@ spec:
           enum:
             - claude-haiku-4-5-20251001
             - claude-sonnet-4-6
-            - claude-opus-4-7
+            - claude-opus-4-8
           enumNames:
             - 'Claude Haiku 4.5 (fast, cost-effective — default)'
             - 'Claude Sonnet 4.6 (balanced)'
-            - 'Claude Opus 4.7 (most capable)'
+            - 'Claude Opus 4.8 (most capable)'
           default: claude-haiku-4-5-20251001
         modelProvider:
           title: Model Provider

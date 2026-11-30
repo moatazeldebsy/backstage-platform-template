@@ -24,7 +24,7 @@ referenced by the `claude-anthropic` ModelConfig CRD.
 Changing the model later requires only patching the ModelConfig or editing
 `kubernetes/agent.yaml` and re-applying — no image rebuild needed.
 
-Available models: `claude-haiku-4-5-20251001` (fast), `claude-sonnet-4-6` (balanced), `claude-opus-4-7` (most capable).
+Available models: `claude-haiku-4-5-20251001` (fast), `claude-sonnet-4-6` (balanced), `claude-opus-4-8` (most capable).
 
 ### 3. Tools — MCP over IDP MCP Server
 
