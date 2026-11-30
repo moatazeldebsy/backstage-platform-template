@@ -118,9 +118,17 @@ export function createProvisionLitellmKeyAction() {
 
       ctx.logger.info(`Provisioning LiteLLM virtual key '${keyAlias}' (budget $${budgetUsd}/mo) at ${baseUrl}...`);
 
+      // budget_duration resets spend every 30 days, so max_budget is the monthly
+      // budget the template promises; without it the budget is one-off.
+      // `duration` is separate: how long the key itself is valid.
       const generated = await litellmRequest<LitellmKeyGenerateResponse>(baseUrl, masterKey, '/key/generate', {
         method: 'POST',
-        body: JSON.stringify({ key_alias: keyAlias, max_budget: budgetUsd, duration: `${durationDays}d` }),
+        body: JSON.stringify({
+          key_alias: keyAlias,
+          max_budget: budgetUsd,
+          budget_duration: '30d',
+          duration: `${durationDays}d`,
+        }),
       });
 
       if (generated.status === 400) {
