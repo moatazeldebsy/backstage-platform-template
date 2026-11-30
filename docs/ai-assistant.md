@@ -104,6 +104,30 @@ platform key, which `bootstrap-ai.sh` mints into the `kagent-litellm` Secret
 [ADR-0007](design/adr-0007-ai-gateway.md), [ADR-0008](design/adr-0008-litellm-multiprovider-gateway.md)
 and [ADR-0010](design/adr-0010-ai-gateway-caller-identity.md).
 
+### Model spend per service
+
+Every key's spend is visible in three places:
+
+- **On the service's page.** Services and agents with a LiteLLM key (the
+  `backstage.io/litellm-virtual-key-id` annotation, which the LLM-app and agent
+  templates write) get a **Model spend** card at the top of their Langfuse tab:
+  spend against budget, when the budget resets, and when the key expires. It
+  reads LiteLLM's `/key/info` through the GET-only `/litellm` proxy, so it's
+  the authoritative running total.
+- **In Grafana**, on the AI Platform dashboard, in the **Model spend by key** row:
+  spend per hour, budget used, requests and tokens by key and model, and
+  rejected calls (429 = budget spent). Filter it with the `key` variable, whose
+  values are the service names.
+- **On the LiteLLM Spend page**, for all keys together.
+
+The Grafana panels come from LiteLLM's Prometheus metrics (`callbacks:
+["prometheus"]` in `kubernetes/ml-platform/litellm.yaml`, scraped by the
+`litellm` ServiceMonitor). LiteLLM serves `/metrics/` without auth so that
+Prometheus can scrape it. The ml-platform NetworkPolicy limits who can reach it,
+and the high-cardinality labels `client_ip`, `end_user`, `model_id` and
+`hashed_api_key` are dropped. The counters reset when LiteLLM restarts, so use
+Grafana for trends and the card for totals.
+
 ### Self-hosted models (no API key)
 
 ```bash

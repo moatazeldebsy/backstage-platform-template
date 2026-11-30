@@ -31,6 +31,19 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Model spend per service.** LiteLLM now exports Prometheus metrics
+  (`callbacks: ["prometheus"]`, OSS, no licence), scraped by a new `litellm`
+  ServiceMonitor. High-cardinality labels are dropped. The AI Platform Grafana
+  dashboard gets a **Model spend by key** row with a `key` variable: spend per
+  hour, budget used, requests and tokens by key and model, and rejected calls.
+  Services and agents with a LiteLLM key get a **Model spend** card on their
+  Langfuse tab, which reads `/key/info` through the GET-only `/litellm` proxy:
+  spend against budget, reset date and expiry, with links to Grafana and the
+  LiteLLM Spend page. The tab now also shows for entities that have only the key
+  annotation, such as KAgent agents. `llm-app-langfuse` and `langgraph-agent`
+  write the `backstage.io/litellm-virtual-key-id` and `idp.io/litellm-budget-usd`
+  annotations when they mint a key, which also turns on the
+  `has-litellm-virtual-key` / `has-budget-configured` scorecard checks for them.
 - **NetworkPolicies for `kagent` and `ml-platform`.** Any pod in the cluster
   could call an agent, which trusts its identity headers, or the AI gateway and
   LiteLLM, which hold the model credentials and have no inbound auth. Both

@@ -46,3 +46,28 @@ spec:
   namespaceSelector:
     matchNames:
       - ml-platform
+---
+# LiteLLM — per-key model spend, tokens, requests and remaining budget,
+# labelled api_key_alias (the service name for every key the templates mint).
+# Read by the "Model spend by key" row of the AI Platform Grafana dashboard.
+# /metrics/ with the trailing slash: /metrics redirects to it. LiteLLM serves it
+# without auth (require_auth_for_metrics_endpoint: false in
+# kubernetes/ml-platform/litellm.yaml).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: litellm
+  namespace: monitoring
+  labels:
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app: litellm
+  endpoints:
+    - port: http
+      interval: 30s
+      path: /metrics/
+  namespaceSelector:
+    matchNames:
+      - ml-platform

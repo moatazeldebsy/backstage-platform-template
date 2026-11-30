@@ -1,5 +1,5 @@
 import { Entity } from '@backstage/catalog-model';
-import { showLambdaTest, ANNOTATION } from './entityFilters';
+import { showLambdaTest, showLangfuse, ANNOTATION } from './entityFilters';
 
 const entity = (over: Partial<Entity['metadata']> & { type?: string }): Entity => {
   const { type, ...metadata } = over;
@@ -48,5 +48,20 @@ describe('showLambdaTest', () => {
     expect(showLambdaTest(entity({ type: 'service' }))).toBe(false);
     expect(showLambdaTest(entity({ type: 'infrastructure', tags: ['terraform'] }))).toBe(false);
     expect(showLambdaTest(entity({}))).toBe(false);
+  });
+});
+
+describe('showLangfuse', () => {
+  it('shows on a component tagged for Langfuse tracing', () => {
+    expect(showLangfuse(entity({ annotations: { [ANNOTATION.LANGFUSE_SERVICE]: 'checkout' } }))).toBe(true);
+  });
+
+  it('shows on a component with a LiteLLM key, for its Model spend card', () => {
+    // Agents from ai-agent-kagent carry the key annotation but not the Langfuse one.
+    expect(showLangfuse(entity({ annotations: { [ANNOTATION.LITELLM_KEY_ID]: 'b5f0token' } }))).toBe(true);
+  });
+
+  it('stays hidden on a component with neither', () => {
+    expect(showLangfuse(entity({ type: 'service' }))).toBe(false);
   });
 });

@@ -83,6 +83,23 @@ data:
       # via the same DATABASE_URL key in the litellm-keys Secret. See
       # docs/design/adr-0008-litellm-multiprovider-gateway.md.
       database_url: os.environ/DATABASE_URL
+    litellm_settings:
+      # Per-key Prometheus metrics: spend, tokens, requests, remaining budget,
+      # labelled with api_key_alias, which is the service name for every key
+      # the templates mint. Measured on v1.100.1 OSS: no licence needed. The
+      # AI Platform Grafana dashboard's "Model spend by key" row reads these.
+      callbacks: ["prometheus"]
+      # Prometheus scrapes it through the litellm ServiceMonitor
+      # (kubernetes/monitoring/servicemonitor-kagent.yaml). Requiring a key here
+      # would mean giving the monitoring namespace a LiteLLM key, which is worse. Reachability is limited instead: the ml-platform NetworkPolicy
+      # lets in only monitoring, kagent, backstage, workloads (port 3000, not
+      # this one) and the ingress. Locally litellm.idp.local serves /metrics/ too.
+      require_auth_for_metrics_endpoint: false
+      # client_ip (pod IPs churn) and model_id would grow series without end;
+      # end_user is unused here; hashed_api_key need not be published, since
+      # api_key_alias already identifies the key. LiteLLM rejects unknown names
+      # at startup, so a typo here fails loudly rather than silently.
+      prometheus_exclude_labels: [client_ip, end_user, model_id, hashed_api_key]
 ---
 apiVersion: apps/v1
 kind: Deployment
