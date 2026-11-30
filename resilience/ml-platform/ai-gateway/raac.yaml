@@ -35,6 +35,8 @@ spec:
     traffic:
       # Anthropic Messages shape, as agents send it. "raac-test" is the mock
       # model in kubernetes/ml-platform/litellm.yaml: no Anthropic calls, no cost.
+      # Add x-api-key with a raac-test-only LiteLLM key locally (see the README):
+      # LiteLLM rejects calls without one. Never commit the key.
       path: /v1/messages
       method: POST
       rps: 20

@@ -139,3 +139,4 @@ nav:
       - "ADR-0007: AI Gateway": design/adr-0007-ai-gateway.md
       - "ADR-0008: LiteLLM multi-provider gateway": design/adr-0008-litellm-multiprovider-gateway.md
       - "ADR-0009: Single-region, multi-AZ": design/adr-0009-single-region-multi-az.md
+      - "ADR-0010: Gateway caller identity": design/adr-0010-ai-gateway-caller-identity.md

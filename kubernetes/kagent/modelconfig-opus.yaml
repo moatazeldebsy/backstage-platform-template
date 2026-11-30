@@ -6,7 +6,7 @@ metadata:
 spec:
   provider: Anthropic
   model: claude-opus-4-8
-  apiKeySecret: kagent-anthropic
+  apiKeySecret: kagent-litellm
   apiKeySecretKey: ANTHROPIC_API_KEY
   # Routed through the AI Gateway rather than straight to api.anthropic.com, so
   # model traffic and tool traffic share one egress point — one place that sees
@@ -16,8 +16,9 @@ spec:
   # is the same protocol and the same model id, just a different host. No
   # OpenAI-compatible translation is involved.
   #
-  # apiKeySecret is deliberately kept. The gateway holds the real provider
-  # credential and injects it upstream; this one is what KAgent presents to the
-  # gateway, and becomes the gateway API key once inbound auth is enabled.
+  # apiKeySecret is the agents' own LiteLLM virtual key (the platform key
+  # bootstrap-ai.sh mints into kagent-litellm). The gateway forwards it to
+  # LiteLLM unchanged, and LiteLLM authenticates it and charges its spend and
+  # budget to that key (ADR-0010).
   anthropic:
     baseUrl: http://ai-gateway.ml-platform.svc.cluster.local:3000
