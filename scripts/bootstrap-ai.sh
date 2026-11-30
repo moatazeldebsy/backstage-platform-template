@@ -2972,6 +2972,18 @@ fi
 
 timer_end "6b. Deploy MCP servers"
 
+# ── 6c. Network policies for kagent and ml-platform ──────────────────────────
+# Default-deny ingress with explicit allows (who may call agents, the gateway
+# and LiteLLM). Applied last, once every component the allow rules describe is
+# up. Both targets get them; EKS accepts them but does not enforce them until
+# the VPC CNI network-policy agent is enabled (docs/security.md).
+for _np_ns in kagent ml-platform; do
+  if kubectl get namespace "$_np_ns" >/dev/null 2>&1; then
+    kubectl apply -f "${REPO_ROOT}/kubernetes/network-policies/${_np_ns}.yaml" >/dev/null
+    check "NetworkPolicies applied in ${_np_ns}"
+  fi
+done
+
 # ── 7. KAgent UI port-forward (background) ───────────────────────────────────
 # Provides direct access at http://localhost:8082 alongside the ingress hostname.
 # Kills any stale port-forward first, then starts a fresh background one.

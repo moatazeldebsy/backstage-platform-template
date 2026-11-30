@@ -60,6 +60,7 @@ Use the same path key in local and AWS (e.g. `/prometheus`, not `/prometheus/api
 - One agentgateway (`kubernetes/ml-platform/ai-gateway.yaml`, ADR-0007) fronts all MCP servers and model traffic. Model calls go through LiteLLM (ADR-0008); `--skip-litellm` leaves agents with tools but no model replies.
 - Gateway `prefixMode: never` means tool names aren't namespaced. A tool in an agent's `toolNames` must exist on exactly one target, or the UI silently shows "No description available". `scripts/validate-mcp-tool-names.py` guards this.
 - A Ready agent can still be missing tools when a target is down (`failureMode: failOpen`). Check `kubectl logs -n ml-platform deploy/ai-gateway`.
+- `kagent` and `ml-platform` are default-deny ingress (`kubernetes/network-policies/{kagent,ml-platform}.yaml`). A new cross-namespace caller of an agent, the gateway, LiteLLM, MLflow or Langfuse needs an allow rule there, or its calls time out silently on Kind. EKS doesn't enforce NetworkPolicies yet (`docs/security.md`).
 
 ### Destroy and cleanup
 - `_cleanup_scaffolded_services` (`scripts/lib.sh`) finds scaffolded services by `helm-values-local.yaml` / `helm-values-aws.yaml`. Don't switch it to a Dockerfile check: scaffolded services keep their Dockerfile in their own repo, so that check silently matches nothing.
