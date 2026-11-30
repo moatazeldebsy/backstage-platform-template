@@ -26,9 +26,10 @@ catalog-info.yaml      carries langfuse.com/service-name — drives the Langfuse
 
 ## Credentials
 
-**No Anthropic API key needed.** Model calls route through the platform's AI Gateway, which holds
-the provider credential and injects it upstream — a scaffolded agent answers as soon as it is
-deployed, with no secret for you to create, hold or rotate.
+**No Anthropic API key to create.** The template mints the service its own LiteLLM virtual key
+with a monthly budget (`<name>-litellm-key`, mounted as `ANTHROPIC_API_KEY`). The AI Gateway
+forwards that key and LiteLLM checks it, so spend and budget are tracked per service
+(ADR-0010). A missing key gives 401, a spent budget 429.
 
 To bypass the gateway — running outside the cluster, or pinning to a different provider account —
 set `ANTHROPIC_BASE_URL=https://api.anthropic.com` and supply your own key:
