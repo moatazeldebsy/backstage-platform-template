@@ -98,6 +98,10 @@ describe('idp:provision-litellm-key', () => {
       expect.anything(),
       expect.anything(),
     );
+    const secretYaml = mockWriteSecureTempFile.mock.calls[0][2] as string;
+    expect(secretYaml).toContain('  name: payments-api-litellm-key\n  namespace: services-dev\n');
+    expect(secretYaml).toContain('  labels:\n    managed-by: idp-backstage\n    service: payments-api\n');
+    expect(secretYaml).toContain('stringData:\n  LITELLM_VIRTUAL_KEY: "sk-raw-secret-value"\n');
   });
 
   it('never logs the raw key value', async () => {
@@ -123,7 +127,55 @@ describe('idp:provision-litellm-key', () => {
     });
     const { ctx } = makeCtx({ serviceName: 'checkout', budgetUsd: 200, durationDays: 90 });
     await action.handler(ctx);
-    expect(capturedBody).toMatchObject({ key_alias: 'checkout', max_budget: 200, duration: '90d' });
+    expect(capturedBody).toMatchObject({ key_alias: 'checkout', max_budget: 200, budget_duration: '30d', duration: '90d' });
+  });
+
+  // A key whose raw value was never stored is unusable: LiteLLM returns the raw
+  // value only from /key/generate. Left behind, its alias makes every retry hit
+  // the 400 reuse path, which "succeeds" with no Secret, so the service's model
+  // calls get 401. So a storage failure must delete the key it just minted.
+  describe('when storing the minted key fails', () => {
+    function mockGenerateAndDelete(deleteStatus = 200) {
+      const deleteBodies: any[] = [];
+      mockFetchJson((url, init) => {
+        if (url.includes('/key/generate')) return { status: 200, body: { key: 'sk-raw', token_id: 'tok_new' } };
+        if (url.includes('/key/delete')) {
+          deleteBodies.push(JSON.parse(String(init.body)));
+          return { status: deleteStatus, body: {} };
+        }
+        return undefined;
+      });
+      return deleteBodies;
+    }
+
+    it('deletes the minted key and rethrows when the local Secret write fails', async () => {
+      const deleteBodies = mockGenerateAndDelete();
+      mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: any, cb: any) =>
+        cb(new Error('secrets "checkout-litellm-key" is forbidden')),
+      );
+      const { ctx } = makeCtx({ serviceName: 'checkout' });
+
+      await expect(action.handler(ctx)).rejects.toThrow(/is forbidden/);
+      expect(deleteBodies).toEqual([{ keys: ['tok_new'] }]);
+    });
+
+    it('deletes the minted key and rethrows when the Secrets Manager write fails', async () => {
+      process.env.NODE_ENV = 'production';
+      const deleteBodies = mockGenerateAndDelete();
+      mockProvisionAwsSecret.mockRejectedValue(new Error('AccessDeniedException'));
+      const { ctx } = makeCtx({ serviceName: 'checkout' });
+
+      await expect(action.handler(ctx)).rejects.toThrow(/AccessDeniedException/);
+      expect(deleteBodies).toEqual([{ keys: ['tok_new'] }]);
+    });
+
+    it('names the orphaned key when the rollback delete also fails', async () => {
+      mockGenerateAndDelete(500);
+      mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: any, cb: any) => cb(new Error('forbidden')));
+      const { ctx } = makeCtx({ serviceName: 'checkout' });
+
+      await expect(action.handler(ctx)).rejects.toThrow(/forbidden[\s\S]*delete LiteLLM key 'checkout' \(id tok_new\) by hand/);
+    });
   });
 
   it('on a duplicate key_alias (400), looks up the existing key instead of failing', async () => {

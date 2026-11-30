@@ -193,6 +193,13 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in `services-dev`, local only; AWS uses Secrets Manager). Catalog registration
   also failed because the budget annotation rendered as a number; both LiteLLM
   annotations are now forced to strings.
+- **A failed key store no longer strands the service without a key.** If
+  `idp:provision-litellm-key` minted a key but could not store it, the key was
+  left in LiteLLM with its raw value lost. A retry then hit the duplicate-alias
+  path, reused that key and succeeded without writing a Secret, so the
+  service's model calls got 401. The action now deletes the key it just minted
+  when storing fails, so a retry mints a fresh one. If the delete fails too, the
+  error names the key to remove by hand.
 - **LiteLLM key budgets reset monthly.** Keys were minted with a one-off
   `max_budget`, though the templates call it a monthly budget. They now carry
   `budget_duration: 30d`, so the Model spend card shows the reset date.
