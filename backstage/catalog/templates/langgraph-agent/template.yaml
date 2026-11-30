@@ -349,8 +349,8 @@ spec:
           backstage.io/techdocs-ref: dir:.
           langfuse.com/service-name: ${{ parameters.name }}
           # Empty when no key was minted; an empty annotation reads as absent.
-          backstage.io/litellm-virtual-key-id: ${{ steps['provision-litellm-key'].output.virtualKeyAnnotationValue | default('') }}
-          idp.io/litellm-budget-usd: ${{ steps['provision-litellm-key'].output.budgetUsd | default('') }}
+          backstage.io/litellm-virtual-key-id: ${{ steps['provision-litellm-key'].output.virtualKeyAnnotationValue | default('') | string }}
+          idp.io/litellm-budget-usd: ${{ steps['provision-litellm-key'].output.budgetUsd | default('') | string }}
 
     - id: fetch-platform-values
       name: Prepare Platform GitOps Values

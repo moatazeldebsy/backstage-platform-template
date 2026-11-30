@@ -1,0 +1,40 @@
+# Secret write access for Backstage in services-dev — local only.
+#
+# idp:provision-litellm-key (idpProvisionLitellmKey.ts) mints a LiteLLM virtual
+# key for llm-app-langfuse, langgraph-agent and ai-agent-kagent, then, on local
+# Kind, stores it with `kubectl apply` as the <service>-litellm-key Secret in
+# services-dev. The base `backstage-read` ClusterRole has no Secret access, so
+# without this the scaffold fails with "cannot get resource secrets".
+#
+# On AWS the action writes to Secrets Manager instead, so scripts/bootstrap-ai.sh
+# applies this file only on local runs. `kubectl apply` needs get + create +
+# patch. A Role cannot restrict create to particular names, so this covers every
+# Secret in services-dev, and nothing outside it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: backstage-litellm-keys
+  namespace: services-dev
+  labels:
+    managed-by: idp-backstage
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backstage-litellm-keys
+  namespace: services-dev
+  labels:
+    managed-by: idp-backstage
+subjects:
+  # Local Kind: Backstage runs on the host with a token for this SA.
+  - kind: ServiceAccount
+    name: backstage
+    namespace: default
+roleRef:
+  kind: Role
+  name: backstage-litellm-keys
+  apiGroup: rbac.authorization.k8s.io

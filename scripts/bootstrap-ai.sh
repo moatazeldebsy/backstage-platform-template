@@ -1154,6 +1154,15 @@ info "Granting Backstage write access in kagent..."
 kubectl apply -f "${REPO_ROOT}/kubernetes/backstage/rbac-kagent.yaml"
 check "Backstage kagent RBAC applied"
 
+# Locally, idp:provision-litellm-key stores each minted key as a Secret in
+# services-dev, which the base ClusterRole cannot write. On AWS the key goes to
+# Secrets Manager, so EKS gets no Secret access.
+if [[ "$DEPLOY_MODE" != "aws" ]]; then
+  info "Granting Backstage Secret write access in services-dev..."
+  kubectl apply -f "${REPO_ROOT}/local/backstage/rbac-litellm-keys.yaml"
+  check "Backstage services-dev Secret RBAC applied"
+fi
+
 # Repair any helm releases stuck in `pending-*` state from a prior interrupted
 # run. Helm refuses subsequent upgrades with "another operation in progress"
 # until the orphan revision secret is removed.

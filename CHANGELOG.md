@@ -186,6 +186,16 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **LLM-app templates scaffold on local Kind again.** `idp:provision-litellm-key`
+  stores the key as a Secret in `services-dev`, which Backstage's read-only
+  ClusterRole could not write ("cannot get resource secrets"). `bootstrap-ai.sh`
+  now applies `local/backstage/rbac-litellm-keys.yaml` (get/create/patch Secrets
+  in `services-dev`, local only; AWS uses Secrets Manager). Catalog registration
+  also failed because the budget annotation rendered as a number; both LiteLLM
+  annotations are now forced to strings.
+- **LiteLLM key budgets reset monthly.** Keys were minted with a one-off
+  `max_budget`, though the templates call it a monthly budget. They now carry
+  `budget_duration: 30d`, so the Model spend card shows the reset date.
 - **Template model choices match what LiteLLM serves.** `llm-app-langfuse` and
   `langgraph-agent` offered `claude-opus-5`, `claude-sonnet-5` and
   `claude-haiku-4-5`, none of which are in LiteLLM's `model_list`, so every
