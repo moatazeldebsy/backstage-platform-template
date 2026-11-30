@@ -1,0 +1,87 @@
+replicaCount: 1
+
+image:
+  repository: localhost:5003/llm-spend-demo
+  tag: "local"
+  pullPolicy: IfNotPresent
+
+service:
+  port: 80
+  targetPort: 8000
+
+ingress:
+  enabled: true
+  className: "nginx"
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+  hosts:
+    - host: llm-spend-demo.idp.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    # Higher than a plain Python service: the OpenTelemetry SDK and the
+    # Anthropic client both carry real allocation, and the batch span processor
+    # holds spans in memory between exports.
+    memory: 384Mi
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8000"
+  prometheus.io/path: "/metrics"
+
+podLabels:
+  team: "ai-team"
+  cost-center: "eng-platform"
+  environment: local
+  app.kubernetes.io/part-of: internal-developer-platform
+
+metrics:
+  enabled: true
+
+# llm-spend-demo-secrets is optional, for values of your own; the model key
+# comes from llm-spend-demo-litellm-key (env below).
+# langfuse-otel is distributed by scripts/bootstrap-ai.sh to namespaces labelled
+# idp.io/langfuse=enabled. Both optional so a missing secret degrades one thing
+# instead of crashlooping the pod.
+envFrom:
+  - secretRef:
+      name: llm-spend-demo-secrets
+      optional: true
+  - secretRef:
+      name: langfuse-otel
+      optional: true
+
+env:
+  # The service's own LiteLLM virtual key (ADR-0010): the AI Gateway forwards
+  # it and LiteLLM authenticates the call, applies the budget and records the
+  # spend. Minted by the template into <name>-litellm-key (synced from Secrets
+  # Manager on AWS). optional: true so the pod still starts without it; model
+  # calls then get 401 from LiteLLM.
+  - name: ANTHROPIC_API_KEY
+    valueFrom:
+      secretKeyRef:
+        name: llm-spend-demo-litellm-key
+        key: LITELLM_VIRTUAL_KEY
+        optional: true
+  - name: LOG_LEVEL
+    value: debug
+  - name: ENVIRONMENT
+    value: local
+  - name: OTEL_SERVICE_NAME
+    value: "llm-spend-demo"
+  - name: LANGFUSE_CAPTURE_IO
+    value: "false"
+  - name: LANGFUSE_SAMPLE_RATE
+    value: "1"
+
+labels:
+  backstage.io/kubernetes-id: llm-spend-demo
