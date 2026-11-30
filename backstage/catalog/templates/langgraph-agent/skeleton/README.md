@@ -41,8 +41,8 @@ check would bill continuously and take the pod down on a provider blip.
 |---|---|---|
 | `ANTHROPIC_BASE_URL` | the AI Gateway | Where model calls go. Defaults to `http://ai-gateway.ml-platform.svc.cluster.local:3000`. Set it to `https://api.anthropic.com` to bypass the gateway (needed outside the cluster). |
 | `ANTHROPIC_API_KEY` | from `${{ values.name }}-litellm-key` | This service's **LiteLLM virtual key**, minted by the template with a monthly budget. The gateway forwards it and LiteLLM checks it: missing or wrong gives 401, over budget gives 429. Use a real `sk-ant-` key only when you point `ANTHROPIC_BASE_URL` straight at Anthropic. |
-| `ANTHROPIC_MODEL` | `${{ values.model }}` | Model id. Complete as written — never append a date suffix. |
-| `ANTHROPIC_EFFORT` | `${{ values.effort }}` | `low`–`max`. How much the model thinks before answering. |
+| `ANTHROPIC_MODEL` | `${{ values.model }}` | Model id, exactly as the platform's LiteLLM `model_list` names it (`claude-opus-4-8`, `claude-sonnet-4-6`, `claude-haiku-4-5-20251001`). Any other name is rejected. |
+| `ANTHROPIC_EFFORT` | `${{ values.effort }}` | `low`, `medium`, `high` or `max`. How much the model thinks before answering. Opus also accepts `xhigh`; Sonnet 4.6 rejects it with 400. |
 | `ANTHROPIC_MAX_TOKENS` | `8192` | Caps thinking **and** response text together. Raise it with effort. |
 | `SYSTEM_PROMPT` | see `src/main.py` | The service's persona and constraints. |
 | `LANGFUSE_OTLP_ENDPOINT` | — | From `secret/langfuse-otel`. **Tracing is off whenever this is unset.** |

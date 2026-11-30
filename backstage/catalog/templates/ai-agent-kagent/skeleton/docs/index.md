@@ -34,7 +34,7 @@ open ${{ values.kagentUrl }}
 - **Secret:** `kagent-anthropic` (namespace: `kagent`) — created by `bootstrap-ai.sh`
 
 > To switch models, update `spec.model` in `kubernetes/agent.yaml` and re-apply.
-> Available: `claude-haiku-4-5-20251001`, `claude-sonnet-4-6`, `claude-opus-4-7`
+> Available: `claude-haiku-4-5-20251001`, `claude-sonnet-4-6`, `claude-opus-4-8`
 
 ## Links
 

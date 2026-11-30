@@ -26,6 +26,11 @@ Checks, in order of how much they have actually bitten us:
      rejects those, and it fails catalog:register after the repo already exists
  10. steps fail the whole task (there is no `continueOnError`), so
      catalog:register runs last and register-local runs before it
+ 11. every `model` a template offers is a model_name LiteLLM serves
+     (kubernetes/ml-platform/litellm.yaml), and every `effort` level is one
+     all of those models accept. A scaffolded app calls the AI gateway with
+     the model it was given, so an unknown name fails every request at run
+     time, and the form gave no hint
 
 Run from the repo root:  python3 scripts/validate-catalog-templates.py
 """
@@ -153,6 +158,53 @@ def check_modelconfig_allowlist() -> None:
             f"manifest defines — stale entry, or add it to EXTERNAL_MODEL_CONFIGS "
             f"if KAgent ships it",
         )
+
+
+# Check 11. Effort levels every model in LiteLLM's model_list accepts.
+# Measured live through the gateway (2026-11-30): claude-sonnet-4-6 answers
+# 400 "This model does not support effort level 'xhigh'. Supported levels:
+# high, low, max, medium."; Haiku 4.5 and Opus 4.8 accept all five.
+LITELLM_CONFIG = Path("kubernetes/ml-platform/litellm.yaml")
+EFFORT_LEVELS_ALL_MODELS = {"low", "medium", "high", "max"}
+
+
+def _param_enums(params, key: str):
+    """Yield every enum list declared for a parameter named `key`, on any
+    page, including inside `dependencies` branches."""
+    if isinstance(params, dict):
+        prop = (params.get("properties") or {}).get(key)
+        if isinstance(prop, dict) and isinstance(prop.get("enum"), list):
+            yield prop["enum"]
+        for v in params.values():
+            yield from _param_enums(v, key)
+    elif isinstance(params, list):
+        for v in params:
+            yield from _param_enums(v, key)
+
+
+def check_model_choices(template_docs: dict[str, dict]) -> None:
+    """Check 11 — template model/effort choices vs what LiteLLM serves."""
+    served: set[str] = set()
+    for doc in yaml.safe_load_all(LITELLM_CONFIG.read_text()):
+        if isinstance(doc, dict) and doc.get("kind") == "ConfigMap":
+            cfg = yaml.safe_load((doc.get("data") or {}).get("config.yaml") or "") or {}
+            served |= {m["model_name"] for m in cfg.get("model_list") or [] if "model_name" in m}
+    if not served:
+        err(LITELLM_CONFIG, "no model_list found — has the LiteLLM config moved?")
+        return
+    for name, doc in sorted(template_docs.items()):
+        params = (doc.get("spec") or {}).get("parameters")
+        where = TEMPLATES / name / "template.yaml"
+        for enum in _param_enums(params, "model"):
+            for m in enum:
+                if m not in served:
+                    err(where, f"offers model '{m}', which LiteLLM does not serve "
+                               f"(model_list: {', '.join(sorted(served))})")
+        for enum in _param_enums(params, "effort"):
+            for e in enum:
+                if e not in EFFORT_LEVELS_ALL_MODELS:
+                    err(where, f"offers effort '{e}', which not every served model accepts "
+                               f"(safe: {', '.join(sorted(EFFORT_LEVELS_ALL_MODELS))})")
 
 
 def check_skeleton_entity_links() -> None:
@@ -331,6 +383,7 @@ def main() -> int:
 
     template_dirs = sorted(p for p in TEMPLATES.iterdir() if p.is_dir())
     tags_by_name: dict[str, set[str]] = {}
+    template_docs: dict[str, dict] = {}
 
     for d in template_dirs:
         f = d / "template.yaml"
@@ -356,6 +409,7 @@ def main() -> int:
 
         tags = set(meta.get("tags") or [])
         tags_by_name[d.name] = tags
+        template_docs[d.name] = doc
 
         tier = tags & TIERS
         if len(tier) != 1:
@@ -406,6 +460,7 @@ def main() -> int:
     check_kagent_api_versions()
     check_skeleton_entity_links()
     check_step_failure_semantics()
+    check_model_choices(template_docs)
 
     total = len(template_dirs)
     blessed = sum(1 for t in tags_by_name.values() if "blessed" in t)

@@ -31,8 +31,9 @@ logger = logging.getLogger(__name__)
 
 SERVICE_NAME = "${{ values.name }}"
 
-# Chosen at scaffold time. Model ids carry no date suffix — `claude-opus-5` is
-# the complete id, not a prefix to extend.
+# Chosen at scaffold time from the models the platform's LiteLLM serves. Use
+# the id exactly as LiteLLM's model_list names it: LiteLLM routes by that name,
+# and any other name is rejected.
 MODEL = os.environ.get("ANTHROPIC_MODEL", "${{ values.model }}")
 
 # How much the model thinks before answering. Raise it for hard reasoning, lower

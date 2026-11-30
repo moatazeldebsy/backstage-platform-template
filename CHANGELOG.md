@@ -173,6 +173,19 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Template model choices match what LiteLLM serves.** `llm-app-langfuse` and
+  `langgraph-agent` offered `claude-opus-5`, `claude-sonnet-5` and
+  `claude-haiku-4-5`, none of which are in LiteLLM's `model_list`, so every
+  scaffolded app's model calls would have been rejected. `ai-agent-kagent`
+  offered `claude-opus-4-7`. All three templates now offer `claude-opus-4-8`,
+  `claude-sonnet-4-6` and `claude-haiku-4-5-20251001`. The `effort` choice drops
+  `xhigh`, because Sonnet 4.6 rejects it with 400 (measured live through the
+  gateway). The ai-agent-kagent skeleton's `agent.yaml` now maps the model to a
+  ModelConfig by substring, as `idpDeployAgent.ts` does. Before, an exact
+  `claude-opus-4-7` match would have sent every new Opus agent to Haiku. A new
+  check in `validate-catalog-templates.py` (check 11) fails CI when a template
+  offers a model LiteLLM doesn't serve, or an effort level not every served
+  model accepts.
 - **Agent approvals are single-use.** The approval gates checked only that an
   approval was `approved` for the same action and target, so one approved
   `sync_app my-app` allowed any number of syncs, and the same held for
