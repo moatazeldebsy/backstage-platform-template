@@ -186,6 +186,14 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Locally scaffolded services get a placeholder image again.** `idp:seed-image`
+  ran `docker pull/tag/push` inside the Backstage container, which cannot use the
+  Docker socket on Docker Desktop (root-owned, and Backstage runs as `node`). It
+  also pushed `<service>:latest`, while every template deploys `:local`. So each
+  new service sat in `ImagePullBackOff`. It now copies the placeholder to
+  `<service>:local` with the registry API (cross-repo blob mounts, then the
+  manifests unchanged), with no Docker access, and never replaces an existing
+  `:local` image.
 - **LLM-app templates scaffold on local Kind again.** `idp:provision-litellm-key`
   stores the key as a Secret in `services-dev`, which Backstage's read-only
   ClusterRole could not write ("cannot get resource secrets"). `bootstrap-ai.sh`

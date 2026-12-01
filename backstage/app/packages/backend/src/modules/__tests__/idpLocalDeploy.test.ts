@@ -113,6 +113,82 @@ describe('idp:deploy-local', () => {
   });
 });
 
+// A minimal in-memory OCI distribution registry: manifests by repo + tag or
+// digest, blobs per repo, and cross-repo blob mounts. Enough to check that the
+// action copies an image with the registry API alone.
+const INDEX = 'application/vnd.oci.image.index.v1+json';
+const MANIFEST = 'application/vnd.oci.image.manifest.v1+json';
+
+function fakeRegistry(host: string) {
+  const manifests = new Map<string, { body: string; type: string }>(); // `${repo}@${ref}`
+  const blobs = new Map<string, Set<string>>(); // repo -> digests
+  const puts: string[] = [];
+  let refuseMounts = false;
+
+  const addBlob = (repo: string, digest: string) => {
+    if (!blobs.has(repo)) blobs.set(repo, new Set());
+    blobs.get(repo)!.add(digest);
+  };
+  const addManifest = (repo: string, refs: string[], body: object, type: string) => {
+    const text = JSON.stringify(body);
+    for (const ref of refs) manifests.set(`${repo}@${ref}`, { body: text, type });
+  };
+
+  global.fetch = jest.fn(async (input: any, init: any = {}) => {
+    const url = new URL(String(input));
+    expect(url.host).toBe(host);
+    const method = init.method ?? 'GET';
+    const m = url.pathname.match(/^\/v2\/(.+)\/(manifests|blobs\/uploads)\/(.*)$/)!;
+    const [, repo, kind, ref] = m;
+    if (kind === 'manifests') {
+      const key = `${repo}@${decodeURIComponent(ref)}`;
+      if (method === 'PUT') {
+        puts.push(key);
+        manifests.set(key, { body: String(init.body), type: init.headers['Content-Type'] });
+        return { ok: true, status: 201, headers: new Headers(), text: async () => '' } as any;
+      }
+      const found = manifests.get(key);
+      if (!found) return { ok: false, status: 404, headers: new Headers(), text: async () => '' } as any;
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': found.type }), text: async () => found.body } as any;
+    }
+    // POST /v2/<repo>/blobs/uploads/?mount=<digest>&from=<repo>
+    const digest = url.searchParams.get('mount')!;
+    const from = url.searchParams.get('from')!;
+    if (!refuseMounts && blobs.get(from)?.has(digest)) {
+      addBlob(repo, digest);
+      return { ok: true, status: 201, headers: new Headers(), text: async () => '' } as any;
+    }
+    return { ok: true, status: 202, headers: new Headers(), text: async () => '' } as any;
+  }) as any;
+
+  return {
+    manifests,
+    blobs,
+    puts,
+    addBlob,
+    addManifest,
+    refuseMounts: () => {
+      refuseMounts = true;
+    },
+  };
+}
+
+// hello-service:local as `docker buildx` pushes it: an index over an image
+// manifest and an attestation manifest.
+function seedHelloService(reg: ReturnType<typeof fakeRegistry>, repo = 'hello-service', tag = 'local') {
+  const image = { schemaVersion: 2, mediaType: MANIFEST, config: { digest: 'sha256:cfg' }, layers: [{ digest: 'sha256:l1' }, { digest: 'sha256:l2' }] };
+  const attest = { schemaVersion: 2, mediaType: MANIFEST, config: { digest: 'sha256:acfg' }, layers: [{ digest: 'sha256:a1' }] };
+  reg.addManifest(repo, ['sha256:img'], image, MANIFEST);
+  reg.addManifest(repo, ['sha256:att'], attest, MANIFEST);
+  reg.addManifest(
+    repo,
+    [tag],
+    { schemaVersion: 2, mediaType: INDEX, manifests: [{ mediaType: MANIFEST, digest: 'sha256:img' }, { mediaType: MANIFEST, digest: 'sha256:att' }] },
+    INDEX,
+  );
+  for (const d of ['sha256:cfg', 'sha256:l1', 'sha256:l2', 'sha256:acfg', 'sha256:a1']) reg.addBlob(repo, d);
+}
+
 describe('idp:seed-image', () => {
   const action = createSeedImageAction();
 
@@ -120,30 +196,78 @@ describe('idp:seed-image', () => {
     mockExec.mockReset();
   });
 
-  it('pulls, tags, and pushes the placeholder image via the host.docker.internal registry', async () => {
-    succeedAllExec();
+  it('copies a multi-arch placeholder to <service>:local with the registry API, without Docker', async () => {
+    const reg = fakeRegistry('host.docker.internal:5003');
+    seedHelloService(reg);
     const { ctx } = makeCtx({ serviceName: 'payments-api' });
+
     await action.handler(ctx);
 
-    const cmds = mockExec.mock.calls.map(c => c[0] as string);
-    expect(cmds[0]).toBe('docker pull host.docker.internal:5003/hello-service:local');
-    expect(cmds[1]).toBe('docker tag host.docker.internal:5003/hello-service:local host.docker.internal:5003/payments-api:latest');
-    expect(cmds[2]).toBe('docker push host.docker.internal:5003/payments-api:latest');
+    // The tag every template's helm-values-local.yaml deploys.
+    expect(reg.manifests.get('payments-api@local')).toEqual(reg.manifests.get('hello-service@local'));
+    // Children first, by digest, so the index never points at a missing manifest.
+    expect(reg.puts).toEqual(['payments-api@sha256:img', 'payments-api@sha256:att', 'payments-api@local']);
+    expect([...reg.blobs.get('payments-api')!].sort()).toEqual(['sha256:a1', 'sha256:acfg', 'sha256:cfg', 'sha256:l1', 'sha256:l2']);
+    expect(mockExec).not.toHaveBeenCalled();
+    expect((ctx.logger.warn as jest.Mock).mock.calls).toEqual([]);
   });
 
-  it('does not fail the action when the Docker socket is unavailable — logs a manual fallback', async () => {
-    mockExec.mockImplementation((_cmd: string, _opts: any, cb: any) => cb(new Error('docker: command not found')));
+  it('copies a single-arch placeholder manifest', async () => {
+    const reg = fakeRegistry('host.docker.internal:5003');
+    reg.addManifest('hello-service', ['local'], { schemaVersion: 2, mediaType: MANIFEST, config: { digest: 'sha256:cfg' }, layers: [{ digest: 'sha256:l1' }] }, MANIFEST);
+    reg.addBlob('hello-service', 'sha256:cfg');
+    reg.addBlob('hello-service', 'sha256:l1');
     const { ctx } = makeCtx({ serviceName: 'payments-api' });
+
+    await action.handler(ctx);
+
+    expect(reg.puts).toEqual(['payments-api@local']);
+    expect(reg.manifests.get('payments-api@local')?.type).toBe(MANIFEST);
+  });
+
+  it('leaves an existing <service>:local alone, so a re-run cannot replace a real image', async () => {
+    const reg = fakeRegistry('host.docker.internal:5003');
+    seedHelloService(reg);
+    reg.addManifest('payments-api', ['local'], { schemaVersion: 2, mediaType: MANIFEST, config: { digest: 'sha256:real' }, layers: [] }, MANIFEST);
+    const { ctx } = makeCtx({ serviceName: 'payments-api' });
+
+    await action.handler(ctx);
+
+    expect(reg.puts).toEqual([]);
+    expect((ctx.logger.info as jest.Mock).mock.calls.some(c => String(c[0]).includes('already exists'))).toBe(true);
+  });
+
+  it('does not fail the scaffold when the registry is unreachable, and logs a manual command for :local', async () => {
+    global.fetch = jest.fn().mockRejectedValue(new Error('fetch failed')) as unknown as typeof fetch;
+    const { ctx } = makeCtx({ serviceName: 'payments-api' });
+
     await expect(action.handler(ctx)).resolves.toBeUndefined();
-    expect((ctx.logger.warn as jest.Mock).mock.calls.some(c => String(c[0]).includes('Could not seed image'))).toBe(true);
+
+    const warning = String((ctx.logger.warn as jest.Mock).mock.calls[0][0]);
+    expect(warning).toContain('Could not seed image');
+    expect(warning).toContain('docker push localhost:5003/payments-api:local');
+  });
+
+  it('warns rather than writing a manifest whose blobs the registry would not mount', async () => {
+    const reg = fakeRegistry('host.docker.internal:5003');
+    seedHelloService(reg);
+    reg.refuseMounts();
+    const { ctx } = makeCtx({ serviceName: 'payments-api' });
+
+    await expect(action.handler(ctx)).resolves.toBeUndefined();
+
+    expect(reg.puts).toEqual([]);
+    expect(String((ctx.logger.warn as jest.Mock).mock.calls[0][0])).toMatch(/did not mount blob sha256:/);
   });
 
   it('honours a custom registry and source image', async () => {
-    succeedAllExec();
+    const reg = fakeRegistry('host.docker.internal:9999');
+    seedHelloService(reg, 'base', 'v1');
     const { ctx } = makeCtx({ serviceName: 'payments-api', registry: 'localhost:9999', sourceImage: 'base:v1' });
+
     await action.handler(ctx);
-    const cmds = mockExec.mock.calls.map(c => c[0] as string);
-    expect(cmds[0]).toBe('docker pull host.docker.internal:9999/base:v1');
+
+    expect(reg.manifests.get('payments-api@local')).toEqual(reg.manifests.get('base@v1'));
   });
 });
 
