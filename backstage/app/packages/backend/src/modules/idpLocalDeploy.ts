@@ -12,7 +12,7 @@ const execAsync = promisify(exec);
 // step forever when helm / kubectl / docker can't reach their endpoints.
 const EXEC_TIMEOUT_FAST_MS = 10_000;   // quick version/status checks
 const EXEC_TIMEOUT_DEPLOY_MS = 120_000; // helm upgrade --install can take a while on cold image pulls
-const EXEC_TIMEOUT_DOCKER_MS = 180_000; // docker pull/push for large images
+const REGISTRY_TIMEOUT_MS = 30_000;    // each local-registry API call in idp:seed-image
 
 // Always pass KUBECONFIG explicitly so child processes use the rewritten
 // kubeconfig (host.docker.internal + insecure-skip-tls-verify) written at
@@ -132,6 +132,82 @@ export function createDeployLocalAction() {
   });
 }
 
+// The tag every template's helm-values-local.yaml deploys.
+const SEED_TAG = 'local';
+
+const MANIFEST_TYPES = [
+  'application/vnd.oci.image.index.v1+json',
+  'application/vnd.docker.distribution.manifest.list.v2+json',
+  'application/vnd.oci.image.manifest.v1+json',
+  'application/vnd.docker.distribution.manifest.v2+json',
+].join(', ');
+
+// Copies an image between repositories of one registry with the OCI
+// distribution API: cross-repo blob mounts, then the manifests byte for byte.
+// The Backstage container cannot use the Docker CLI for this, because the
+// socket it mounts is root-owned on Docker Desktop and it runs as `node`.
+class RegistryClient {
+  constructor(private readonly base: string) {}
+
+  async hasManifest(repo: string, ref: string): Promise<boolean> {
+    const res = await fetch(`${this.base}/v2/${repo}/manifests/${ref}`, {
+      method: 'HEAD',
+      headers: { Accept: MANIFEST_TYPES },
+      signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS),
+    });
+    return res.status === 200;
+  }
+
+  async copyImage(srcRepo: string, srcRef: string, dstRepo: string, dstTag: string): Promise<void> {
+    const top = await this.getManifest(srcRepo, srcRef);
+    const doc = JSON.parse(top.body);
+    if (Array.isArray(doc.manifests)) {
+      // An index: copy each child by digest before the index that points at it.
+      for (const child of doc.manifests as Array<{ digest: string }>) {
+        const m = await this.getManifest(srcRepo, child.digest);
+        await this.mountBlobs(srcRepo, dstRepo, JSON.parse(m.body));
+        await this.putManifest(dstRepo, child.digest, m);
+      }
+    } else {
+      await this.mountBlobs(srcRepo, dstRepo, doc);
+    }
+    await this.putManifest(dstRepo, dstTag, top);
+  }
+
+  private async getManifest(repo: string, ref: string): Promise<{ body: string; type: string }> {
+    const res = await fetch(`${this.base}/v2/${repo}/manifests/${ref}`, {
+      headers: { Accept: MANIFEST_TYPES },
+      signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS),
+    });
+    if (res.status !== 200) throw new Error(`GET ${repo}:${ref} manifest returned HTTP ${res.status}`);
+    // Kept as text so the copy has the same bytes, and so the same digest.
+    return { body: await res.text(), type: res.headers.get('content-type') ?? '' };
+  }
+
+  private async mountBlobs(srcRepo: string, dstRepo: string, manifest: { config?: { digest: string }; layers?: Array<{ digest: string }> }) {
+    const digests = [manifest.config?.digest, ...(manifest.layers ?? []).map(l => l.digest)].filter(Boolean) as string[];
+    for (const digest of digests) {
+      const res = await fetch(
+        `${this.base}/v2/${dstRepo}/blobs/uploads/?mount=${encodeURIComponent(digest)}&from=${encodeURIComponent(srcRepo)}`,
+        { method: 'POST', signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) },
+      );
+      // 201 = mounted. 202 means the registry started an upload instead, which
+      // this copy does not do.
+      if (res.status !== 201) throw new Error(`registry did not mount blob ${digest} (HTTP ${res.status})`);
+    }
+  }
+
+  private async putManifest(repo: string, ref: string, m: { body: string; type: string }) {
+    const res = await fetch(`${this.base}/v2/${repo}/manifests/${ref}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': m.type },
+      body: m.body,
+      signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS),
+    });
+    if (res.status !== 201) throw new Error(`PUT ${repo}:${ref} manifest returned HTTP ${res.status}`);
+  }
+}
+
 // Seed a placeholder image for a newly scaffolded service so ArgoCD can deploy
 // it without hitting ImagePullBackOff.  Runs: docker tag + docker push using the
 // Docker socket mounted from the host.  The source image (hello-service:local)
@@ -143,7 +219,7 @@ export function createSeedImageAction() {
   return createTemplateAction({
     id: 'idp:seed-image',
     description:
-      'Tag and push a placeholder image to the local Kind registry for a new service. ' +
+      'Copy a placeholder image to <service>:local in the local Kind registry for a new service. ' +
       'Prevents ImagePullBackOff on first ArgoCD deploy.',
     schema: {
       input: {
@@ -163,31 +239,27 @@ export function createSeedImageAction() {
 
       // Inside the container, host's localhost:5003 is host.docker.internal:5003
       const hostRegistry = registry.replace('localhost', 'host.docker.internal');
-      const src = `${hostRegistry}/${sourceImage}`;
-      const dest = `${hostRegistry}/${serviceName}:latest`;
+      const sep = sourceImage.lastIndexOf(':');
+      const srcRepo = sourceImage.slice(0, sep);
+      const srcTag = sourceImage.slice(sep + 1);
+      const dest = `${serviceName}:${SEED_TAG}`;
 
-      ctx.logger.info(`Seeding image: ${src} → ${dest}`);
+      ctx.logger.info(`Seeding image: ${hostRegistry}/${sourceImage} → ${hostRegistry}/${dest}`);
 
       try {
-        // Pull source from host registry into the container's Docker daemon
-        const { stdout: pullOut } = await execAsync(`docker pull ${src}`, { timeout: EXEC_TIMEOUT_DOCKER_MS });
-        if (pullOut) ctx.logger.info(pullOut.trim());
-
-        await execAsync(`docker tag ${src} ${dest}`, { timeout: EXEC_TIMEOUT_FAST_MS });
-        ctx.logger.info(`Tagged ${src} → ${dest}`);
-
-        const { stdout: pushOut } = await execAsync(`docker push ${dest}`, { timeout: EXEC_TIMEOUT_DOCKER_MS });
-        if (pushOut) ctx.logger.info(pushOut.trim());
-
-        ctx.logger.info(
-          `✓ Image seeded at ${dest}. ArgoCD will pull it as ${registry}/${serviceName}:latest`,
-        );
+        const reg = new RegistryClient(`http://${hostRegistry}`);
+        if (await reg.hasManifest(serviceName, SEED_TAG)) {
+          ctx.logger.info(`${registry}/${dest} already exists; leaving it as it is.`);
+          return;
+        }
+        await reg.copyImage(srcRepo, srcTag, serviceName, SEED_TAG);
+        ctx.logger.info(`✓ Image seeded. ArgoCD will pull it as ${registry}/${dest}`);
       } catch (e: any) {
-        // Non-fatal — ArgoCD will just retry until the real image is pushed
+        // Non-fatal: the pod sits in ImagePullBackOff until a real image is pushed.
         ctx.logger.warn(
-          `Could not seed image (Docker socket may not be mounted): ${e.message}. ` +
-            `Run manually: docker tag ${registry}/${sourceImage} ${registry}/${serviceName}:latest && ` +
-            `docker push ${registry}/${serviceName}:latest`,
+          `Could not seed image: ${e.message}. Run manually: ` +
+            `docker pull ${registry}/${sourceImage} && docker tag ${registry}/${sourceImage} ${registry}/${dest} && ` +
+            `docker push ${registry}/${dest}`,
         );
       }
     },
