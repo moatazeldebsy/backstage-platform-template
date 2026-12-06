@@ -101,7 +101,7 @@
     "fast-xml-builder": "^1.2.0",
     "fast-xml-parser": "^5.7.0",
     "koa": "^2.16.0",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "svgo": "^2.8.4",
     "linkify-it": "^5.0.2",
     "immutable": "^4.3.9",
