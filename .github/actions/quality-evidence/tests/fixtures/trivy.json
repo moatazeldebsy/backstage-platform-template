@@ -1,0 +1,11 @@
+{"Results": [
+  {"Target": "app", "Vulnerabilities": [
+    {"VulnerabilityID": "CVE-1", "Severity": "CRITICAL", "FixedVersion": "1.2.3"},
+    {"VulnerabilityID": "CVE-2", "Severity": "CRITICAL", "FixedVersion": ""},
+    {"VulnerabilityID": "CVE-3", "Severity": "HIGH", "FixedVersion": "2.0"},
+    {"VulnerabilityID": "CVE-4", "Severity": "HIGH"},
+    {"VulnerabilityID": "CVE-5", "Severity": "HIGH", "FixedVersion": "3.0"},
+    {"VulnerabilityID": "CVE-6", "Severity": "MEDIUM", "FixedVersion": "1.0"}
+  ]},
+  {"Target": "os"}
+]}
