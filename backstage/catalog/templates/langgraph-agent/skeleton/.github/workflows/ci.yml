@@ -182,6 +182,43 @@ jobs:
             docker push "${ECR_IMAGE}:${tag}"
           done
 
+      # Sign the image in every registry it went to and attest the quality
+      # evidence (tests, coverage gate, image scan). On AWS, the platform's
+      # Kyverno policy (aws/policies/verify-image-evidence.yaml) rejects an
+      # image without them in services-prod. If this repo is private and the
+      # platform repo is too, allow it there: Settings → Actions → General →
+      # Access → "Accessible from repositories in the organization".
+      - name: Download test results
+        uses: actions/download-artifact@v4
+        with:
+          name: test-results
+          path: ${{ '${{ runner.temp }}' }}/test-results
+
+      - name: Resolve pushed digests
+        id: refs
+        env:
+          ECR_REGISTRY: ${{ '${{ steps.ecr.outputs.registry }}' }}
+        run: |
+          digest_ref() {
+            docker image inspect "$1:${SHORT_SHA}" \
+              | jq -er --arg r "$1@" '.[0].RepoDigests[] | select(startswith($r))'
+          }
+          {
+            echo "images<<EOF"
+            digest_ref "ghcr.io/${{ values.githubOrg }}/${{ values.repoName }}"
+            if [ -n "$AWS_ROLE_ARN" ]; then
+              digest_ref "${ECR_REGISTRY}/${{ values.ecrRepository }}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Sign and attest quality evidence
+        uses: ${{ values.githubOrg }}/backstage-platform-template/.github/actions/quality-evidence@main
+        with:
+          images: ${{ '${{ steps.refs.outputs.images }}' }}
+          junit-glob: ${{ '${{ runner.temp }}' }}/test-results/**/junit.xml
+          coverage-threshold: '70'
+
       - name: Update image tag in platform repo
         env:
           GH_TOKEN: ${{ '${{ secrets.GH_PAT }}' }}
