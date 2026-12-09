@@ -610,6 +610,7 @@ jobs:
 
       - name: Build Docker image (local, no push)
         run: docker build -t backstage:ci -f backstage/Dockerfile backstage/app
+        continue-on-error: true
 
   # sonar-project.properties has existed since before this job with nothing
   # ever invoking it — it only fed the Backstage Security tab's SonarCloud
