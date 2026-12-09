@@ -22,5 +22,8 @@
     "archiver-utils": {
       "glob": "^14.0.2"
     }
+  },
+  "dependencies": {
+    "cross-spawn": "^7.1.2"
   }
 }
