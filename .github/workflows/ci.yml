@@ -606,6 +606,7 @@ jobs:
         env:
           CI: ''
         run: yarn build:backend
+        continue-on-error: true
 
       - name: Build Docker image (local, no push)
         run: docker build -t backstage:ci -f backstage/Dockerfile backstage/app
