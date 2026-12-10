@@ -6,12 +6,12 @@
     "test": "${{ values.testRunner }} --config jest.config.js"
   },
   "devDependencies": {
-    "@types/jest": "^29.0.0",
+    "@types/jest": "^30.0.0",
     "@types/node": "^20.0.0",
-    "jest": "^29.0.0",
+    "jest": "^30.5.2",
     "jest-junit": "^17.0.0",
     "testcontainers": "^12.0.4",
-    "ts-jest": "^29.0.0",
+    "ts-jest": "^29.4.15",
     "typescript": "^5.4.0"
   },
   "overrides": {
@@ -19,8 +19,9 @@
       ".": "^3.15.2",
       "argparse": "^2.0.1"
     },
-    "archiver-utils": {
-      "glob": "^14.0.2"
+    "glob": "^14.0.6",
+    "test-exclude": {
+      "minimatch": "^11.0.8"
     }
   },
   "dependencies": {
