@@ -6,9 +6,12 @@ Every script under `scripts/`. For the `idp` CLI, see [CLI Reference](cli-refere
 
 | Path | Required tools |
 |---|---|
-| **Local (Kind)** | `git`, `docker`, `kind` ≥ 0.27, `kubectl`, `helm` ≥ 3.14 |
+| **Local (Kind)** | `git`, `docker`, `kind` ≥ 0.27, `kubectl` ≥ 1.29, `helm` ≥ 3.14, `go` ≥ 1.26 (for the `idp` CLI), Node.js ≥ 22 |
 | **AWS** | The above, plus a configured `aws` CLI, `terraform` ≥ 1.5, `jq` |
-| Auto-installed if missing | `go` ≥ 1.26 (for the `idp` CLI), Node.js 24 (for Backstage) |
+
+The full list, with minimum versions, is `scripts/prereqs.conf`. `./scripts/prereqs.sh` checks it and
+`./scripts/prereqs.sh --install` installs what is missing (see [`prereqs.sh`](#prereqssh-check-size-install)).
+`setup.sh` runs both for you.
 
 Each script runs a preflight check before doing anything destructive. Walkthroughs:
 [Local Setup](local-setup.md#prerequisites), [Pre-Deployment Checklist](PRE_DEPLOYMENT_CHECKLIST.md#what-you-need-before-deploying).
@@ -93,6 +96,27 @@ The authoritative list; other pages defer to it.
 
 `--gateway`, `--litellm` and `--langfuse` also exist but only force on what is
 already the default.
+
+### `prereqs.sh`: check, size, install {#prereqssh-check-size-install}
+
+One front door for "can this machine or account run the platform, and how much of it".
+The tool list is `scripts/prereqs.conf`; `idp doctor` keeps the same minimum versions
+(`cli/cmd/idp/doctor_parity_test.go` fails when they drift).
+
+| Mode | What it does |
+|---|---|
+| `--check` (default) | Every tool the target needs, with found/minimum version and the fix command. Then the host checks: Docker, disk and ports 80/443 for `local`; credentials and VPC quota for `aws`. Exit 1 if anything required fails. |
+| `--recommend` | Sizes the install. `local`: reads Docker's CPU/memory and free disk and picks `bootstrap-local.sh` / `bootstrap-ai.sh` flags from the [measured table](local-setup.md#machine-requirements-and-what-to-do-if-you-dont-have-them). `aws`: maps `--intent eval\|prod` and `--teams N` to a sizing profile (eval → `small`, prod → `medium`, prod over 75 teams → `large`). Prints the commands and writes `.idp-install-plan.env`, which `setup.sh` uses as its defaults. |
+| `--install` | Installs what `--check` found missing or outdated, asking per tool. macOS: Homebrew. Linux: pinned, sha256-verified downloads into `~/.local/bin` for `kubectl`, `helm`, `kind`, `go`, `node` and `terraform` (no sudo); `apt`/`dnf` for the rest, with the `sudo` command printed first. Re-runs `--check` at the end. |
+
+| Flag | Effect |
+|---|---|
+| `--target local\|aws\|ai` | Which install to check for; repeatable or comma-separated. Default `local`. |
+| `--yes` | Yes to every required tool; optional ones (`gh`) are skipped |
+| `--dry-run` | Print the install commands, run nothing, write no plan file |
+| `--json` | JSON on stdout, logs on stderr. Used by CI and the `platform-installer` Claude skill |
+
+`setup.sh` skips this phase when `IDP_SKIP_READINESS=1`.
 
 ### Helper scripts
 

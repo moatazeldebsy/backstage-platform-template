@@ -71,6 +71,9 @@ on a tight machine.
 
 ### Running on less
 
+`./scripts/prereqs.sh --recommend` reads your Docker VM's CPU and memory and picks
+the flags below for you (`setup.sh` does this automatically).
+
 ```bash
 ./scripts/bootstrap-local.sh                         # skip bootstrap-ai.sh entirely: saves ~3.2 GB
 ./scripts/bootstrap-ai.sh --skip-langfuse            # the most expensive AI piece: saves ~2.2 GB
