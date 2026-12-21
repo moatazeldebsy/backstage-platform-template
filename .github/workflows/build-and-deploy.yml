@@ -208,7 +208,9 @@ jobs:
       - name: Test with coverage (Go)
         if: steps.runtime.outputs.runtime == 'go'
         run: |
-          go test ./... -coverprofile=coverage.out -covermode=atomic
+          go test ./... -coverprofile=coverage.out -covermode=atomic -v 2>&1 | tee test.out
+          go install github.com/jstemmer/go-junit-report/v2@v2.1.0
+          "$(go env GOPATH)/bin/go-junit-report" -in test.out -out junit.xml
           go tool cover -func=coverage.out | awk '/^total:/ { sub("%", "", $3); print $3 }' > coverage.pct
 
       # ── Node ──
@@ -238,9 +240,15 @@ jobs:
 
       - name: Test with coverage (Node)
         if: steps.runtime.outputs.runtime == 'node'
+        env:
+          JEST_JUNIT_OUTPUT_FILE: junit.xml
         run: |
+          # jest-junit is CI-only: it writes the JUnit the signed quality
+          # evidence counts, and stays out of the services' lockfiles.
+          npm install --no-save jest-junit@16
           npm test -- --coverage --coverageDirectory=coverage \
-            --coverageReporters=json-summary --coverageReporters=text-summary
+            --coverageReporters=json-summary --coverageReporters=text-summary \
+            --reporters=default --reporters=jest-junit
           node -p "require('./coverage/coverage-summary.json').total.lines.pct" > coverage.pct
 
       # ── Python ──
@@ -268,7 +276,7 @@ jobs:
       - name: Test with coverage (Python)
         if: steps.runtime.outputs.runtime == 'python'
         run: |
-          pytest --cov=src --cov-report=term --cov-report=json:coverage.json
+          pytest --cov=src --cov-report=term --cov-report=json:coverage.json --junitxml=junit.xml
           python -c "import json; print(json.load(open('coverage.json'))['totals']['percent_covered'])" > coverage.pct
 
       # ── Every runtime ──
@@ -279,6 +287,15 @@ jobs:
           COV=$(cat coverage.pct)
           echo "Coverage: ${COV}% (floor ${MIN}%)"
           awk -v cov="$COV" -v min="$MIN" 'BEGIN { if (cov+0 < min+0) { printf "::error::coverage %s%% is below the %s%% floor (services/<name>/.coverage-min, default 70)\n", cov, min; exit 1 } }'
+
+      # build-and-push counts these into the signed quality evidence.
+      - name: Upload test results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-results-${{ matrix.service }}
+          path: services/${{ matrix.service }}/junit.xml
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Trivy filesystem scan (deps, secrets, misconfig)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -450,19 +467,30 @@ jobs:
           ignore-unfixed: true
           skip-setup-trivy: true
 
-      # ── Cosign keyless image signing ──────────────────────────────────────
-      - name: Install Cosign
+      # ── Cosign keyless signing + signed quality evidence ──────────────────
+      # Kyverno's verify-image-evidence policy (aws/policies/) admits a pod in
+      # services-* only if its image carries this signature and evidence.
+      - name: Download test results
         if: steps.guard.outputs.has_aws == 'true'
-        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: test-results-${{ matrix.service }}
+          path: ${{ runner.temp }}/test-results
 
-      - name: Sign image with Cosign (keyless via OIDC)
+      - name: Read coverage floor
+        id: coverage
         if: steps.guard.outputs.has_aws == 'true'
-        env:
-          DIGEST: ${{ steps.build-push.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          IMAGE="${{ steps.login-ecr.outputs.registry }}/${{ env.EKS_CLUSTER_NAME }}/${{ matrix.service }}"
-          cosign sign --yes "${IMAGE}@${DIGEST}"
+          MIN=$(tr -dc '0-9' < "services/${{ matrix.service }}/.coverage-min" 2>/dev/null || true)
+          echo "min=${MIN:-70}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign and attest quality evidence
+        if: steps.guard.outputs.has_aws == 'true'
+        uses: ./.github/actions/quality-evidence
+        with:
+          images: ${{ steps.login-ecr.outputs.registry }}/${{ env.EKS_CLUSTER_NAME }}/${{ matrix.service }}@${{ steps.build-push.outputs.digest }}
+          junit-glob: ${{ runner.temp }}/test-results/junit.xml
+          coverage-threshold: ${{ steps.coverage.outputs.min }}
 
   # ─── GitOps: write image tag to git, ArgoCD deploys ────────────────────────
   # CI no longer calls helm directly. It commits the new image tag into

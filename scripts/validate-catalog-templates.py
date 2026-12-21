@@ -31,6 +31,12 @@ Checks, in order of how much they have actually bitten us:
      all of those models accept. A scaffolded app calls the AI gateway with
      the model it was given, so an unknown name fails every request at run
      time, and the form gave no hint
+ 12. every skeleton whose CI pushes a container image signs it and attests
+     the quality evidence through .github/actions/quality-evidence. On AWS,
+     Kyverno's verify-image-evidence policy rejects an image without them in
+     services-prod, so a skeleton that skips the step ships services that
+     deploy to dev and then cannot be promoted. The action is pinned to a
+     commit SHA by the template's idp:quality-evidence-ref step, never @main
 
 Run from the repo root:  python3 scripts/validate-catalog-templates.py
 """
@@ -103,6 +109,16 @@ KAGENT_YAML_GLOBS = (
     "backstage/catalog/templates/*/skeleton/kubernetes/*.yaml",
 )
 KAGENT_TS_GLOB = "backstage/app/packages/backend/src/modules/*.ts"
+
+# Check 12. Images pushed without the signature and evidence are rejected in
+# services-prod by aws/policies/verify-image-evidence.yaml. Mobile apps push
+# no container to the cluster, so flutter-app's `docker push` is exempt.
+# The action is pinned to a commit SHA at scaffold time: the skeleton uses the
+# value, and the template resolves it with idp:quality-evidence-ref.
+EVIDENCE_ACTION = "uses: ${{ values.evidenceAction }}"
+EVIDENCE_REF_STEP = "action: idp:quality-evidence-ref"
+EVIDENCE_VALUE = 'evidenceAction: ${{ steps["evidence-ref"].output.uses }}'
+EVIDENCE_EXEMPT = {"flutter-app"}
 
 errors: list[str] = []
 
@@ -180,6 +196,46 @@ def _param_enums(params, key: str):
     elif isinstance(params, list):
         for v in params:
             yield from _param_enums(v, key)
+
+
+def _job_block(text: str, job: str) -> str:
+    """The text of one top-level job in a workflow (2-space job keys)."""
+    m = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, re.S | re.M)
+    return m.group(1) if m else ""
+
+
+def check_skeleton_evidence() -> None:
+    # Skeleton workflows are Nunjucks templates (`${{ '${{ x }}' }}`), so
+    # they are checked as text, not parsed as YAML.
+    for ci in sorted(TEMPLATES.glob("*/skeleton/.github/workflows/ci.yml")):
+        name = ci.parts[len(TEMPLATES.parts)]
+        text = ci.read_text()
+        if name in EVIDENCE_EXEMPT or "docker push" not in text:
+            continue
+        publish = _job_block(text, "publish")
+        if EVIDENCE_ACTION not in publish:
+            err(ci, f"publish job pushes an image but does not use `{EVIDENCE_ACTION}`")
+            continue
+        template = TEMPLATES / name / "template.yaml"
+        ttext = template.read_text() if template.exists() else ""
+        if EVIDENCE_REF_STEP not in ttext or EVIDENCE_VALUE not in ttext:
+            err(template, f"skeleton uses values.evidenceAction, so the template needs an `id: evidence-ref` step with `{EVIDENCE_REF_STEP}` and `{EVIDENCE_VALUE}` in its skeleton values")
+        if "id-token: write" not in publish:
+            err(ci, "publish job lacks `id-token: write` — keyless Cosign signing needs it")
+        if "download-artifact" not in publish or "name: test-results" not in publish:
+            err(ci, "publish job does not download the test-results artifact the evidence counts")
+        if "steps.refs.outputs.images" not in publish:
+            err(ci, "quality-evidence step must sign steps.refs.outputs.images (every pushed digest)")
+        if "docker push \"${ECR_IMAGE}" in publish and "ecrRepository" not in _step(publish, "refs"):
+            err(ci, "publish job pushes to ECR but the refs step does not resolve the ECR digest — prod admission would reject it")
+
+
+def _step(job: str, step_id: str) -> str:
+    """The text of the step with `id: <step_id>` in a job block."""
+    for chunk in re.split(r"^      - ", job, flags=re.M):
+        if re.search(rf"^\s+id: {re.escape(step_id)}\s*$", chunk, re.M):
+            return chunk
+    return ""
 
 
 def check_model_choices(template_docs: dict[str, dict]) -> None:
@@ -461,6 +517,7 @@ def main() -> int:
     check_skeleton_entity_links()
     check_step_failure_semantics()
     check_model_choices(template_docs)
+    check_skeleton_evidence()
 
     total = len(template_dirs)
     blessed = sum(1 for t in tags_by_name.values() if "blessed" in t)

@@ -175,12 +175,22 @@ spec:
       name: Resolve Platform URLs
       action: idp:platform-urls
 
+    # Pins the publish job's quality-evidence action to a commit SHA: that job
+    # can sign images and assume the AWS role, so it must not run whatever is
+    # on the platform repo's main.
+    - id: evidence-ref
+      name: Pin the quality-evidence action
+      action: idp:quality-evidence-ref
+      input:
+        platformRepo: moatazeldebsy/backstage-platform-template
+
     - id: fetch-template
       name: Fetch Template
       action: fetch:template
       input:
         url: ./skeleton
         values:
+          evidenceAction: ${{ steps["evidence-ref"].output.uses }}
           name: ${{ parameters.name }}
           description: ${{ parameters.description }}
           owner: ${{ parameters.owner }}

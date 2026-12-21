@@ -1,0 +1,82 @@
+name: Quality evidence
+description: >-
+  Scan a pushed image with Trivy, sign every given ref with keyless Cosign, and
+  attest the quality evidence (JUnit totals, coverage gate, image scan) that
+  Kyverno's verify-image-evidence policy checks at admission. The caller job
+  needs `permissions: id-token: write` and a registry login for every ref.
+
+inputs:
+  images:
+    description: Newline-separated image refs pinned by digest (repo@sha256:...). All must be the same image.
+    required: true
+  junit-glob:
+    description: Glob (relative to the workspace, ** allowed) for the JUnit XML of the test job.
+    default: '**/junit.xml'
+  coverage-threshold:
+    description: The coverage floor the test job enforced.
+    default: '70'
+
+runs:
+  using: composite
+  steps:
+    - name: Check image refs are pinned by digest
+      id: refs
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+      run: |
+        first=""
+        while read -r ref; do
+          [ -z "$ref" ] && continue
+          case "$ref" in
+            *@sha256:*) ;;
+            *) echo "::error::${ref} is not pinned by digest; sign repo@sha256:..., never a tag"; exit 1 ;;
+          esac
+          [ -z "$first" ] && first="$ref"
+        done <<< "$IMAGES"
+        [ -n "$first" ] || { echo "::error::no image refs given"; exit 1; }
+        echo "first=${first}" >> "$GITHUB_OUTPUT"
+
+    - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+
+    # Report-only here: the evidence records the counts, and admission decides.
+    - name: Scan image (Trivy)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        image-ref: ${{ steps.refs.outputs.first }}
+        format: json
+        output: ${{ runner.temp }}/trivy.json
+        exit-code: '0'
+
+    - name: Build evidence
+      shell: bash
+      env:
+        JUNIT_GLOB: ${{ inputs.junit-glob }}
+        COVERAGE_THRESHOLD: ${{ inputs.coverage-threshold }}
+      run: |
+        python3 "${GITHUB_ACTION_PATH}/build_evidence.py" \
+          --junit-glob "$JUNIT_GLOB" \
+          --trivy "${RUNNER_TEMP}/trivy.json" \
+          --coverage-threshold "$COVERAGE_THRESHOLD" \
+          --commit "$GITHUB_SHA" \
+          --workflow-run "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+          --out "${RUNNER_TEMP}/evidence.json"
+
+    # Signatures and attestations live next to the image in each registry, so
+    # an image pushed to GHCR and ECR is signed in both.
+    - name: Sign, attest and verify
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+        PREDICATE_TYPE: https://idp.io/attestations/quality-evidence/v1
+      run: |
+        while read -r ref; do
+          [ -z "$ref" ] && continue
+          cosign sign --yes "$ref"
+          cosign attest --yes --type "$PREDICATE_TYPE" --predicate "${RUNNER_TEMP}/evidence.json" "$ref"
+          cosign verify-attestation --type "$PREDICATE_TYPE" \
+            --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY_OWNER}/" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$ref" > /dev/null
+          echo "Signed and attested ${ref}"
+        done <<< "$IMAGES"
