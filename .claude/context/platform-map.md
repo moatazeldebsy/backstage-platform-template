@@ -73,7 +73,7 @@ ESM-resolution import — because each failed silently at least once before the 
 existed. Still run the component's own `npm run build && npm test` locally; the
 matrix is the backstop, not the fast feedback loop.
 
-### The other seven workflows
+### The other workflows
 
 | Workflow | Fires on | Guards |
 |---|---|---|
@@ -82,6 +82,7 @@ matrix is the backstop, not the fast feedback loop.
 | `contract-check.yml` | PR touching `openapi.*`, `api/**`, `src/**` | Validates a service's OpenAPI spec against the contract registry; posts a PR comment |
 | `scaffold.yml` | push to `main` touching `kubernetes/teams/**`, `backstage/catalog/groups/**` | Applies scaffolder-generated namespaces/RBAC/ArgoCD projects to the cluster |
 | `eval.yml` | push/PR touching `test-suites/test-deepeval/**`, `kubernetes/kagent/idp-agent.yaml` | DeepEval LLM quality gate on the KAgent agent |
+| `ai-review.yml` | every non-draft PR to `main`, only when the `AI_REVIEW_ENABLED=true` variable is set | Claude reviews the diff and comments; never approves or blocks |
 | `docs.yml` | push to `main` touching `docs/**`, `mkdocs.yml` | Publishes MkDocs to GitHub Pages |
 | `onboarding-auto-merge.yml` | any PR titled `feat: onboard ` | Auto-approves **only** if every changed file matches `^services/[^/]+/helm-values[^/]*\.yaml$`; fails otherwise |
 

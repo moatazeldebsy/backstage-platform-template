@@ -50,6 +50,8 @@ A Backstage developer portal, golden-path Helm chart, 59 scaffold templates, an 
 | **Local (Kind)** | `git`, `docker`, `kind` ≥ 0.27, `kubectl`, `helm` ≥ 3.14 — `brew install kind kubectl helm docker` on macOS |
 | **AWS** | Everything above, plus `aws` CLI (run `aws configure`), `terraform` ≥ 1.5, `jq` |
 
+`./scripts/prereqs.sh` checks all of it, `--install` installs what is missing (Homebrew on macOS; apt/dnf and checksum-verified downloads on Linux), and `--recommend` sizes the install to your machine. `setup.sh` runs these for you.
+
 Give Docker **13 GB** for the core platform, or **16 GB** for everything including AI/ML. See [machine requirements](docs/local-setup.md#machine-requirements--and-what-to-do-if-you-dont-have-them).
 
 ### Install

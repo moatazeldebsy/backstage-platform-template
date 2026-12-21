@@ -142,10 +142,20 @@ PYEOF
   # observability, ArgoCD, OPA, DORA exporter, K8s credentials, and catalog exporter.
   step "Step 1/3 — Bootstrapping Kind cluster and platform..."
 
+  # Flags sized to this machine by the readiness phase (prereqs.sh --recommend).
+  local local_flags=() use_flags
+  if [[ -n "${LOCAL_FLAGS:-}" ]]; then
+    echo "Recommended for this machine: bootstrap-local.sh ${LOCAL_FLAGS}"
+    read -rp "$(echo -e "${CYAN}Use these flags?${RESET} [Y/n] ")" use_flags
+    if [[ -z "$use_flags" || "$use_flags" =~ ^[Yy] ]]; then
+      read -r -a local_flags <<< "$LOCAL_FLAGS"
+    fi
+  fi
+
   log "Running scripts/bootstrap-local.sh (this takes several minutes)..."
   # setup.sh already ran the manifest-driven sed pass above — tell bootstrap-local.sh
   # to skip _apply_personalization so we don't repeat a ~700-file scan.
-  IDP_PERSONALIZATION_DONE=1 "${ROOT_DIR}/scripts/bootstrap-local.sh"
+  IDP_PERSONALIZATION_DONE=1 "${ROOT_DIR}/scripts/bootstrap-local.sh" ${local_flags[@]+"${local_flags[@]}"}
 
   # ── Step 2: Start Backstage ──────────────────────────────────────────────────
   step "Step 2/3 — Backstage"
@@ -157,6 +167,21 @@ PYEOF
   else
     log "Skipped. Start manually:"
     log "  ./scripts/bootstrap-local.sh --start-backstage"
+  fi
+
+  # ── Step 3: AI/ML stack, only when the readiness phase says it fits ─────────
+  if [[ "${IDP_AI_RECOMMENDED:-false}" == "true" ]]; then
+    step "Step 3/3 — AI/ML stack (optional)"
+    echo "This machine has room for it: ./scripts/bootstrap-ai.sh ${AI_FLAGS:-}"
+    echo "It needs a model key in local/.env (see docs/local-setup.md#aiml-stack-optional)."
+    local start_ai ai_flags=()
+    read -rp "$(echo -e "${CYAN}Install the AI/ML stack now?${RESET} [y/N] ")" start_ai
+    if [[ "$start_ai" =~ ^[Yy] ]]; then
+      read -r -a ai_flags <<< "${AI_FLAGS:-}"
+      "${ROOT_DIR}/scripts/bootstrap-ai.sh" ${ai_flags[@]+"${ai_flags[@]}"}
+    else
+      log "Skipped. Later: ./scripts/bootstrap-ai.sh ${AI_FLAGS:-}"
+    fi
   fi
 }
 
@@ -219,8 +244,9 @@ Install them and re-run this script, or run manually:
   echo "  small   — ≤ 25 teams; cost-optimised, single NAT, single-AZ RDS"
   echo "  medium  — 26–75 teams; per-AZ NAT + RDS Multi-AZ, Karpenter (production)"
   echo "  large   — 75+ teams; per-AZ NAT + RDS Multi-AZ, larger nodes"
-  read -rp "$(echo -e "${CYAN}Profile${RESET} [none/small/medium/large]: ")" TF_PROFILE_CHOICE
-  TF_PROFILE_CHOICE="${TF_PROFILE_CHOICE:-none}"
+  [[ -n "${IDP_PROFILE:-}" ]] && echo "  (recommended by the readiness phase: ${IDP_PROFILE})"
+  read -rp "$(echo -e "${CYAN}Profile${RESET} [none/small/medium/large] (default ${IDP_PROFILE:-none}): ")" TF_PROFILE_CHOICE
+  TF_PROFILE_CHOICE="${TF_PROFILE_CHOICE:-${IDP_PROFILE:-none}}"
 
   # ── Bootstrap AWS ────────────────────────────────────────────────────────────
   step "Bootstrapping AWS EKS platform (single-region, profile=${TF_PROFILE_CHOICE})..."
@@ -248,6 +274,39 @@ Install them and re-run this script, or run manually:
   echo "  Commit your personalised repo:"
   echo "    git add . && git commit -m 'chore: initialise from backstage-platform-template'"
   echo ""
+}
+
+# ════════════════════════════════════════════════════════════════════════════════
+# PHASE 1.5 — Readiness: prerequisites, then sizing (scripts/prereqs.sh)
+# ════════════════════════════════════════════════════════════════════════════════
+# Fails here, in seconds, instead of partway through a bootstrap. Leaves
+# LOCAL_FLAGS / IDP_AI_RECOMMENDED / AI_FLAGS / IDP_PROFILE set for Phase 2.
+# IDP_SKIP_READINESS=1 skips it.
+
+_readiness() {
+  local target="$1" ans
+  step "Phase 1.5 — Readiness (prerequisites and sizing)"
+
+  if ! "${ROOT_DIR}/scripts/prereqs.sh" --check --target "$target"; then
+    echo ""
+    read -rp "$(echo -e "${CYAN}Install missing tools and check again?${RESET} [Y/n] ")" ans
+    if [[ -z "$ans" || "$ans" =~ ^[Yy] ]]; then
+      "${ROOT_DIR}/scripts/prereqs.sh" --install --target "$target" \
+        || err "Prerequisites still failing (see above). Fix them and re-run ./scripts/setup.sh, or set IDP_SKIP_READINESS=1 to go ahead anyway."
+      # Linux downloads land in ~/.local/bin; make them visible to this run too.
+      local bin_dir="${IDP_BIN_DIR:-${HOME}/.local/bin}"
+      case ":${PATH}:" in *":${bin_dir}:"*) ;; *) [[ -d "$bin_dir" ]] && export PATH="${bin_dir}:${PATH}" ;; esac
+    else
+      read -rp "$(echo -e "${CYAN}Continue anyway?${RESET} [y/N] ")" ans
+      [[ "$ans" =~ ^[Yy] ]] || { echo "Stopped. Fix the prerequisites above and re-run ./scripts/setup.sh."; exit 0; }
+    fi
+  fi
+
+  "${ROOT_DIR}/scripts/prereqs.sh" --recommend --target "$target"
+  if [[ -f "${ROOT_DIR}/.idp-install-plan.env" ]]; then
+    # shellcheck source=/dev/null
+    source "${ROOT_DIR}/.idp-install-plan.env"
+  fi
 }
 
 # ════════════════════════════════════════════════════════════════════════════════
@@ -450,19 +509,23 @@ if [[ -f local/backstage/.env ]]; then
   log "Mirrored GITHUB_ORG to local/backstage/.env"
 fi
 
-# Build the idp CLI so it is ready immediately after setup
-if command -v go &>/dev/null; then
-  timer_start "Build idp CLI"
-  step "Building idp CLI..."
-  if (cd cli && go build -o ../bin/idp ./cmd/idp 2>/dev/null); then
-    log "idp CLI built → ./bin/idp  (add $(pwd)/bin to PATH or run: make cli-install)"
+# Build the idp CLI so it is ready immediately after setup. Called again after
+# the readiness phase when that phase has just installed Go.
+_build_idp_cli() {
+  if command -v go &>/dev/null; then
+    timer_start "Build idp CLI"
+    step "Building idp CLI..."
+    if (cd "${ROOT_DIR}/cli" && go build -o ../bin/idp ./cmd/idp 2>/dev/null); then
+      log "idp CLI built → ./bin/idp  (add ${ROOT_DIR}/bin to PATH or run: make cli-install)"
+    else
+      warn "idp CLI build failed — run 'make cli-build' manually after fixing the error."
+    fi
   else
-    warn "idp CLI build failed — run 'make cli-build' manually after fixing the error."
+    warn "Go not found — skipping idp CLI build. Install Go then run: make cli-build"
   fi
-else
-  warn "Go not found — skipping idp CLI build. Install Go then run: make cli-build"
-fi
-timer_end "Build idp CLI"
+  timer_end "Build idp CLI"
+}
+_build_idp_cli
 
 echo ""
 echo -e "${GREEN}✓ Personalisation complete.${RESET}"
@@ -479,6 +542,11 @@ echo "  skip   — Stop here; run scripts manually when ready"
 echo ""
 read -rp "$(echo -e "${CYAN}Environment${RESET} [local/aws/skip]: ")" SETUP_MODE
 SETUP_MODE="${SETUP_MODE:-skip}"
+
+if [[ "${SETUP_MODE}" == "local" || "${SETUP_MODE}" == "aws" ]] && [[ "${IDP_SKIP_READINESS:-0}" != "1" ]]; then
+  _readiness "${SETUP_MODE}"
+  [[ -x "${ROOT_DIR}/bin/idp" ]] || _build_idp_cli
+fi
 
 # ════════════════════════════════════════════════════════════════════════════════
 # Dispatch

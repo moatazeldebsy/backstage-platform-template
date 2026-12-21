@@ -104,6 +104,9 @@ func runDoctor(_ *cobra.Command, _ []string) error {
 	}
 
 	if failed {
+		if doctorFix {
+			fmt.Println("\nOr install everything missing in one go: ./scripts/prereqs.sh --install")
+		}
 		return fmt.Errorf("one or more checks failed")
 	}
 	fmt.Println("\n✅ All checks passed!")

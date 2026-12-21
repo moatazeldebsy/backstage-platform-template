@@ -10,7 +10,7 @@ Where to look instead of here:
 - Architecture: `docs/architecture.md`, `docs/design/adr-*.md`
 - Component map and per-component CI gates: `.claude/context/platform-map.md`
 
-Entry points: `./scripts/setup.sh` (first time), `./scripts/bootstrap-local.sh` (day 2), `./scripts/bootstrap.sh --profile medium` (AWS), `./scripts/bootstrap-ai.sh` (AI stack).
+Entry points: `./scripts/prereqs.sh [--recommend|--install] [--target local|aws]` (host readiness; tool list in `scripts/prereqs.conf`, kept in sync with `idp doctor` by `doctor_parity_test.go`), `./scripts/setup.sh` (first time), `./scripts/bootstrap-local.sh` (day 2), `./scripts/bootstrap.sh --profile medium` (AWS), `./scripts/bootstrap-ai.sh` (AI stack).
 
 ## Done means
 

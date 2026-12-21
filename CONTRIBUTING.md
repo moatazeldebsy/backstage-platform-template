@@ -51,6 +51,7 @@ invocations for one part of the platform, so a session doesn't have to re-derive
 | `/sre-responder` | Something is broken or degraded — routes symptoms to `docs/runbooks/`; also SLOs, PDBs, postmortems |
 | `/golden-path-steward` | Any work under `backstage/catalog/templates/` or `cli/internal/scaffold/` — keeps the 60 templates and the CLI scaffolder in sync |
 | `/qa-shift-left` | Test strategy, the Bronze/Silver/Gold scorecard, contract testing, flaky-test quarantine |
+| `/platform-installer` | Getting a machine or AWS account ready: runs `scripts/prereqs.sh` to check, size (flags, AI stack, profile) and install prerequisites, then routes bootstrap failures |
 
 Supporting files:
 

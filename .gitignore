@@ -64,6 +64,8 @@ Thumbs.db
 .env.*
 !.env.example
 .idp-config.env
+# Written by scripts/prereqs.sh --recommend; per-machine sizing, read by setup.sh.
+.idp-install-plan.env
 
 # Locally scaffolded catalog entries (written by idp:catalog-register-local)
 backstage/catalog/scaffolded/*/

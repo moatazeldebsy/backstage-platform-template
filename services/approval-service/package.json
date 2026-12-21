@@ -12,6 +12,7 @@
     "test:coverage": "node --experimental-vm-modules node_modules/.bin/jest --coverage"
   },
   "dependencies": {
+    "cross-spawn": "^7.1.2",
     "express": "^4.22.3",
     "pg": "^8.13.1",
     "prom-client": "^15.1.0"

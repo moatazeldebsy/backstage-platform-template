@@ -115,7 +115,8 @@ jobs:
             echo "go-service=$(match '^services/hello-service/')"
             # templates/ too: cli/cmd/idp/template_parity_test.go reads every
             # template.yaml, so a renamed or newly-required parameter must fail here.
-            echo "cli=$(match '^(cli/|backstage/catalog/templates/)')"
+            # scripts/prereqs.conf: doctor_parity_test.go checks idp doctor's floors against it.
+            echo "cli=$(match '^(cli/|backstage/catalog/templates/|scripts/prereqs\.conf$)')"
             echo "helm=$(match '^helm/')"
             # observability/alertmanager/ holds AlertmanagerConfig and PrometheusRule
             # CRs. It matched only python-obs, which runs py_compile and never parses
@@ -172,7 +173,7 @@ jobs:
             # jest.config.js and src/__tests__/, and every change to them ran zero
             # jobs and reported green. Observed 2026-08-13.
             echo "mcp-servers=$(match '^services/((idp|qa|github|argocd|cost|incident|security)-mcp-server|agent-event-router|approval-service)/')"
-            echo "scripts=$(match '^scripts/.*\.sh$')"
+            echo "scripts=$(match '^scripts/(.*\.sh|prereqs\.conf)$')"
             # What templates commit to this repo, and where it lands: the
             # templates themselves, the paths their PRs write, and everything
             # the checks read (chart, policies, XRDs, the scripts).
@@ -267,6 +268,17 @@ jobs:
           # Warnings are advisory for now; errors fail the build.
           find scripts -name '*.sh' -type f -print0 \
             | xargs -0 shellcheck --severity=error --exclude=SC1091
+
+      - name: prereqs.sh smoke (check --json, install --dry-run)
+        run: |
+          set -euo pipefail
+          # The check may fail on the runner (no Docker VM sizing, no AWS
+          # credentials); what must hold is that it reports every tool as JSON.
+          ./scripts/prereqs.sh --check --target local --json > "$RUNNER_TEMP/prereqs.json" || true
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["mode"]=="check" and d["tools"], d; print(len(d["tools"]), "tools reported")' "$RUNNER_TEMP/prereqs.json"
+          ./scripts/prereqs.sh --install --yes --dry-run --target local,aws
+          ./scripts/prereqs.sh --recommend --target aws --intent prod --teams 40 --dry-run --json \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["profile"]=="medium", d'
 
   secrets-scan:
     runs-on: ubuntu-latest

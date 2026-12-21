@@ -68,6 +68,7 @@ Use this checklist before promoting the IDP to a production environment.
 - [ ] No `pull_request_target` trigger used with checkout of untrusted code
 - [ ] Every `uses:` pinned to a 40-char commit SHA with a version comment ✅ — keep new actions pinned the same way
 - [ ] `ANTHROPIC_API_KEY` secret is set in repository settings, and the `EVAL_REQUIRED` variable is unset, so the eval workflow fails closed. Without the secret, set `EVAL_REQUIRED=false` to skip the job on purpose
+- [ ] Optional AI PR review: set the `AI_REVIEW_ENABLED=true` variable (needs `ANTHROPIC_API_KEY`), and set a monthly spend limit on that key in the Anthropic console
 
 ---
 
