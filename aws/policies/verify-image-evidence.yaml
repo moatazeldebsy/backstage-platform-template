@@ -1,7 +1,7 @@
-# Admit a pod in services-* only if its ECR image was signed by this org's
-# GitHub Actions (keyless Cosign) and carries a signed quality-evidence
-# attestation showing the tests ran and passed, the coverage gate passed, and
-# the image has no fixable CRITICAL vulnerability.
+# Admit a pod in services-* only if its ECR image was signed (keyless Cosign)
+# by one of this org's two producer workflows on main, and carries a signed
+# quality-evidence attestation showing the tests ran and passed, the coverage
+# gate passed, and the image has no fixable CRITICAL vulnerability.
 #
 # Producers: .github/actions/quality-evidence (platform build-and-deploy.yml
 # and every service skeleton's publish job). The evidence schema is
@@ -48,18 +48,27 @@ spec:
           required: true
           imageRegistryCredentials:
             providers: [amazon]
-          attestors:
-            - entries:
+          # Only the two producer workflows, and only on main: build-and-deploy.yml
+          # in the platform repo, and ci.yml in a service repo (push only). A pull
+          # request run signs as refs/pull/<n>/merge, so it never matches; neither
+          # does any other workflow or branch in the org. Fulcio puts
+          # <repo>/.github/workflows/<file>@<ref> in the certificate subject.
+          # count: 1 = either entry may match. The attestation below reuses
+          # this list, so the evidence must come from a producer workflow too.
+          attestors: &producers
+            - count: 1
+              entries:
                 - keyless:
-                    subject: "https://github.com/moatazeldebsy/*"
+                    subject: "https://github.com/moatazeldebsy/backstage-platform-template/.github/workflows/build-and-deploy.yml@refs/heads/main"
                     issuer: "https://token.actions.githubusercontent.com"
+                - keyless:
+                    subject: "https://github.com/moatazeldebsy/*/.github/workflows/ci.yml@refs/heads/main"
+                    issuer: "https://token.actions.githubusercontent.com"
+                    additionalExtensions:
+                      githubWorkflowTrigger: push
           attestations:
             - type: https://idp.io/attestations/quality-evidence/v1
-              attestors:
-                - entries:
-                    - keyless:
-                        subject: "https://github.com/moatazeldebsy/*"
-                        issuer: "https://token.actions.githubusercontent.com"
+              attestors: *producers
               conditions:
                 - all:
                     - key: "{{ tests.total }}"
