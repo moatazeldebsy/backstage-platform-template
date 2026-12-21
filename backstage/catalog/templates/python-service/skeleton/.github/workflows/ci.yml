@@ -245,7 +245,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Sign and attest quality evidence
-        uses: ${{ values.githubOrg }}/backstage-platform-template/.github/actions/quality-evidence@main
+        # A commit SHA, resolved at scaffold time (idp:quality-evidence-ref).
+        uses: ${{ values.evidenceAction }}
         with:
           images: ${{ '${{ steps.refs.outputs.images }}' }}
           junit-glob: ${{ '${{ runner.temp }}' }}/test-results/**/junit.xml

@@ -35,7 +35,8 @@ Checks, in order of how much they have actually bitten us:
      the quality evidence through .github/actions/quality-evidence. On AWS,
      Kyverno's verify-image-evidence policy rejects an image without them in
      services-prod, so a skeleton that skips the step ships services that
-     deploy to dev and then cannot be promoted
+     deploy to dev and then cannot be promoted. The action is pinned to a
+     commit SHA by the template's idp:quality-evidence-ref step, never @main
 
 Run from the repo root:  python3 scripts/validate-catalog-templates.py
 """
@@ -112,7 +113,11 @@ KAGENT_TS_GLOB = "backstage/app/packages/backend/src/modules/*.ts"
 # Check 12. Images pushed without the signature and evidence are rejected in
 # services-prod by aws/policies/verify-image-evidence.yaml. Mobile apps push
 # no container to the cluster, so flutter-app's `docker push` is exempt.
-EVIDENCE_ACTION = "/backstage-platform-template/.github/actions/quality-evidence@main"
+# The action is pinned to a commit SHA at scaffold time: the skeleton uses the
+# value, and the template resolves it with idp:quality-evidence-ref.
+EVIDENCE_ACTION = "uses: ${{ values.evidenceAction }}"
+EVIDENCE_REF_STEP = "action: idp:quality-evidence-ref"
+EVIDENCE_VALUE = 'evidenceAction: ${{ steps["evidence-ref"].output.uses }}'
 EVIDENCE_EXEMPT = {"flutter-app"}
 
 errors: list[str] = []
@@ -209,8 +214,12 @@ def check_skeleton_evidence() -> None:
             continue
         publish = _job_block(text, "publish")
         if EVIDENCE_ACTION not in publish:
-            err(ci, f"publish job pushes an image but does not use {EVIDENCE_ACTION}")
+            err(ci, f"publish job pushes an image but does not use `{EVIDENCE_ACTION}`")
             continue
+        template = TEMPLATES / name / "template.yaml"
+        ttext = template.read_text() if template.exists() else ""
+        if EVIDENCE_REF_STEP not in ttext or EVIDENCE_VALUE not in ttext:
+            err(template, f"skeleton uses values.evidenceAction, so the template needs an `id: evidence-ref` step with `{EVIDENCE_REF_STEP}` and `{EVIDENCE_VALUE}` in its skeleton values")
         if "id-token: write" not in publish:
             err(ci, "publish job lacks `id-token: write` — keyless Cosign signing needs it")
         if "download-artifact" not in publish or "name: test-results" not in publish:
