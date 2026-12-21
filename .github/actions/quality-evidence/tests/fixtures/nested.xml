@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="5" failures="1" errors="0" skipped="0">
+  <testsuite name="pkg/a" tests="2" failures="1" errors="0" skipped="0">
+    <testcase name="A1"/><testcase name="A2"><failure message="boom"/></testcase>
+  </testsuite>
+  <testsuite name="pkg/b" tests="3" failures="0" errors="0" skipped="0">
+    <testcase name="B1"/><testcase name="B2"/><testcase name="B3"/>
+  </testsuite>
+</testsuites>

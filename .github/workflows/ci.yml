@@ -159,7 +159,7 @@ jobs:
             # The validate-mcp-* gates ride here for the same reason: the
             # scripts filter only matches *.sh, so without naming them they
             # would never run on edits to the gates themselves.
-            echo "python-obs=$(match '^(observability/|local/observability/|aws/observability/|scripts/(render-(postmortem|backstage-config)|validate-mcp-(metrics|tool-names))\.py)')"
+            echo "python-obs=$(match '^(observability/|local/observability/|aws/observability/|\.github/actions/quality-evidence/|scripts/(render-(postmortem|backstage-config)|validate-mcp-(metrics|tool-names))\.py)')"
             echo "contract-mcp=$(match '^services/contract-mcp-server/')"
             # The source of truth for the copied telemetry.ts, plus the script
             # that pushes it out. Neither lives under a *-mcp-server path, so
@@ -425,7 +425,7 @@ jobs:
       - name: Test observability exporters
         run: |
           pip install --quiet pytest
-          python -m pytest observability/tests -q --junitxml=junit.xml
+          python -m pytest observability/tests .github/actions/quality-evidence/tests -q --junitxml=junit.xml
 
       - name: Upload test results
         if: always()
