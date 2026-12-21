@@ -1,0 +1,76 @@
+# Admit a pod in services-* only if its ECR image was signed by this org's
+# GitHub Actions (keyless Cosign) and carries a signed quality-evidence
+# attestation showing the tests ran and passed, the coverage gate passed, and
+# the image has no fixable CRITICAL vulnerability.
+#
+# Producers: .github/actions/quality-evidence (platform build-and-deploy.yml
+# and every service skeleton's publish job). The evidence schema is
+# .github/actions/quality-evidence/build_evidence.py.
+#
+# AWS only: on Kind, services run :local images from the local registry, which
+# this policy would never match. setup.sh personalises moatazeldebsy to your
+# GitHub org, as in the other aws/ manifests.
+#
+# Audit everywhere: results land in PolicyReports
+#   kubectl get policyreport -n services-dev -o json | jq '.items[].results[] | select(.policy=="verify-image-evidence")'
+# Switch services-prod to Enforce only after hello-service and a scaffolded
+# service both report `pass` there (docs/security.md).
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-image-evidence
+  annotations:
+    policies.kyverno.io/title: Verify image signature and quality evidence
+    policies.kyverno.io/category: Supply chain
+    policies.kyverno.io/severity: high
+spec:
+  validationFailureAction: Audit
+  # Verification calls ECR, Rekor and the Sigstore TUF root; the 10s default
+  # is tight for a cold cache.
+  webhookTimeoutSeconds: 15
+  # Admission only: a background scan would re-verify every running pod from
+  # the reports controller, which has no ECR credentials.
+  background: false
+  rules:
+    - name: signed-with-quality-evidence
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [services-dev, services-staging, services-prod]
+      verifyImages:
+        - imageReferences:
+            - "*.dkr.ecr.*.amazonaws.com/*"
+          # Deploys are by tag. Rewriting the image to a digest would make
+          # ArgoCD see drift on every pod and selfHeal against Kyverno.
+          mutateDigest: false
+          verifyDigest: false
+          required: true
+          imageRegistryCredentials:
+            providers: [amazon]
+          attestors:
+            - entries:
+                - keyless:
+                    subject: "https://github.com/moatazeldebsy/*"
+                    issuer: "https://token.actions.githubusercontent.com"
+          attestations:
+            - type: https://idp.io/attestations/quality-evidence/v1
+              attestors:
+                - entries:
+                    - keyless:
+                        subject: "https://github.com/moatazeldebsy/*"
+                        issuer: "https://token.actions.githubusercontent.com"
+              conditions:
+                - all:
+                    - key: "{{ tests.total }}"
+                      operator: GreaterThan
+                      value: 0
+                    - key: "{{ tests.failed }}"
+                      operator: Equals
+                      value: 0
+                    - key: "{{ coverageGate.status }}"
+                      operator: Equals
+                      value: passed
+                    - key: "{{ imageScan.criticalFixable }}"
+                      operator: Equals
+                      value: 0

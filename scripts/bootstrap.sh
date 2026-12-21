@@ -786,6 +786,9 @@ fi # --skip-policies
 # (e.g. auto-injecting idp:team tag on Crossplane claims from team-* namespaces).
 # Unlike Gatekeeper above, this phase is NOT gated by --skip-policies (matches
 # original behavior — always installs).
+# IRSA role the admission controller uses to read signatures and attestations
+# from ECR for aws/policies/verify-image-evidence.yaml (terraform/iam-kyverno.tf).
+KYVERNO_ROLE_ARN=$(tf_output_required kyverno_ecr_read_role_arn)
 _p39_log=$(mktemp)
 (
   set -e
@@ -827,10 +830,18 @@ _p39_log=$(mktemp)
     --set webhooksCleanup.image.tag=1.28.5 \
     --set admissionController.container.resources.requests.cpu=100m \
     --set admissionController.container.resources.requests.memory=256Mi \
+    --set "admissionController.rbac.serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=${KYVERNO_ROLE_ARN}" \
     --wait --timeout "${HELM_WAIT_SHORT}"
 
   kubectl wait deployment kyverno-admission-controller \
     -n kyverno --for=condition=Available --timeout=120s
+  # EKS injects IRSA credentials only at pod creation, so pods that predate the
+  # role-arn annotation above never get them. Restart only those.
+  if ! kubectl get pods -n kyverno -l app.kubernetes.io/component=admission-controller \
+      -o jsonpath='{.items[*].spec.containers[*].env[*].name}' | grep -qw AWS_ROLE_ARN; then
+    kubectl rollout restart deployment kyverno-admission-controller -n kyverno
+    kubectl rollout status deployment kyverno-admission-controller -n kyverno --timeout=180s
+  fi
   wait_kyverno_webhook_ready
 
   kubectl apply -f kubernetes/policies/kyverno/team-quota-policy.yaml
@@ -841,7 +852,10 @@ _p39_log=$(mktemp)
   # any time after Crossplane's CRDs exist.
   kubectl apply -f kubernetes/policies/kyverno/crossplane-team-label-policy.yaml || \
     log "  WARNING: crossplane-team-label-policy not applied yet (Crossplane CRDs not registered). Re-apply after Phase 4.6a: kubectl apply -f kubernetes/policies/kyverno/crossplane-team-label-policy.yaml"
-  log "  Phase 3.9 complete: Kyverno + team policies installed."
+  # Audit only: reports unsigned images or failed quality evidence in
+  # PolicyReports, blocks nothing. Reads ECR through the IRSA role set above.
+  kubectl apply -f aws/policies/verify-image-evidence.yaml
+  log "  Phase 3.9 complete: Kyverno + team and image-evidence policies installed."
 ) > "$_p39_log" 2>&1 &
 _p39_pid=$!
 
