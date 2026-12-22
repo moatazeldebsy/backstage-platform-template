@@ -1,6 +1,6 @@
 # Agentic platform: opportunities
 
-**Status:** research, November 2026. The first slice (opportunities 1 and 2) has been built; the rest is a ranked backlog.
+**Status:** research, November 2026; status column updated December 2026. Opportunities 1 and 2 are built and parts of 3 and 4 are done; the rest is a ranked backlog.
 
 ## The goal
 
@@ -40,7 +40,7 @@ Autonomy is **risk-tiered**:
 |---|---|---|---|---|
 | 1 | **Risk-tiered approval on agent scaffolding.** Policy check, approval bound to template and a values hash, cost on the request. | approval-service, idp-mcp-server | S | Done |
 | 2 | **Provisioning agent.** "I need a Postgres for orders-service" → right template → dry run → cost and team budget → approval → PR. | `scaffold_service`, Crossplane templates, cost tools | S | Done |
-| 3 | **Harden the gate.** Service auth on approval-service (only Backstage may call `/decide`), a NetworkPolicy, per-agent Backstage tokens, an `agent_audit` table. | approval-service, `idpApprovalDecision.ts` | M | Decider token done; per-agent tokens and audit table next |
+| 3 | **Harden the gate.** Service auth on approval-service (only Backstage may call `/decide`), a NetworkPolicy, per-agent Backstage tokens, an `agent_audit` table. | approval-service, `idpApprovalDecision.ts` | M | Decider token, single-use approvals and default-deny NetworkPolicies for `kagent` and `ml-platform` done; per-agent tokens and audit table next |
 | 4 | **Close the loop.** Notify approvers (Slack via `send_notification`, Backstage notifications). On a decision, approval-service calls agent-event-router, which resumes the agent's A2A session (`contextId`) so it finishes the job. Self-service consent grants on `/approvals`. | agent-event-router, ApprovalsPage | M | Self-service consent done |
 | 5 | **Closed-loop operations.** Keep agent replies. ArgoCD drift → release-agent proposes a sync with the diff → approval for prod → sync runs. Critical alert → incident-agent runs the matching runbook step behind an approval. | agent-event-router, release and incident agents | M | |
 | 6 | **Day-2 platform-engineer agents that open PRs.** Cost-agent rightsizing PRs, security-agent secret rotation, a scorecard agent that moves services from Bronze to Silver, dependency bumps. A PR is the natural gate. | cost and security MCP, Tech Insights | M each | |
