@@ -23,6 +23,7 @@ let createServer: typeof import('../server.js')['createServer'];
 
 beforeAll(() => {
   process.env.APPROVAL_SERVICE_URL = APPROVAL_SERVICE;
+  process.env.APPROVAL_SERVICE_TOKEN = 'svc-token';
   jest.resetModules();
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   ({ createServer } = require('../server.js'));
@@ -30,6 +31,7 @@ beforeAll(() => {
 
 afterAll(() => {
   delete process.env.APPROVAL_SERVICE_URL;
+  delete process.env.APPROVAL_SERVICE_TOKEN;
 });
 
 beforeEach(() => jest.resetAllMocks());
@@ -57,6 +59,9 @@ describe('approve_pr approval gate (APPROVAL_SERVICE_URL set)', () => {
     const [consumeUrl, consumeInit] = fetchMock().mock.calls[1];
     expect(consumeUrl).toBe(`${APPROVAL_SERVICE}/approvals/abc-1/consume`);
     expect(JSON.parse(consumeInit.body)).toEqual({ action: 'approve_pr', target: 'org/svc#7', consumed_by: 'release-agent' });
+    // Both approval-service calls carry the service token.
+    expect(fetchMock().mock.calls[0][1].headers.Authorization).toBe('Bearer svc-token');
+    expect(consumeInit.headers.Authorization).toBe('Bearer svc-token');
     expect(fetchMock()).toHaveBeenCalledTimes(3);
   });
 

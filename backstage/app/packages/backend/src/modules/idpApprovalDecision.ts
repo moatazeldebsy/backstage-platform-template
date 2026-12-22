@@ -22,7 +22,11 @@ export interface ApprovalDecisionOptions {
   logger: LoggerService;
   /** approval-service base URL, e.g. http://approval-service.services-dev.svc.cluster.local:3009 */
   approvalServiceUrl: string;
-  /** Bearer token approval-service requires on /decide (APPROVAL_SERVICE_DECIDER_TOKEN). */
+  /**
+   * Bearer token approval-service requires on /decide and consent changes
+   * (APPROVAL_SERVICE_DECIDER_TOKEN). approval-service also accepts it on its
+   * read endpoints, so the list and consent routes below send it too.
+   */
   deciderToken?: string;
   /** Injectable for tests. */
   fetchImpl?: typeof fetch;
@@ -71,6 +75,17 @@ export function createApprovalDecisionRouter(opts: ApprovalDecisionOptions): Rou
     ...(deciderToken ? { Authorization: `Bearer ${deciderToken}` } : {}),
   };
 
+  // GET /api/idp-approvals/approvals[?status=pending] -> list for the Approvals page.
+  // approval-service requires a token on reads, so the page can no longer list
+  // through the generic proxy, which carries none.
+  router.get('/approvals', async (req, res, next) => {
+    const userRef = await caller(req, next);
+    if (!userRef) return;
+    const status = req.query.status;
+    const qs = typeof status === 'string' && /^[a-z]+$/.test(status) ? `?${new URLSearchParams({ status })}` : '';
+    await forward(res, `/approvals${qs}`, { headers: deciderHeaders });
+  });
+
   // POST /api/idp-approvals/approvals/:id/decide { decision }
   router.post('/approvals/:id/decide', async (req, res, next) => {
     const userRef = await caller(req, next);
@@ -97,7 +112,7 @@ export function createApprovalDecisionRouter(opts: ApprovalDecisionOptions): Rou
   router.get('/consent', async (req, res, next) => {
     const userRef = await caller(req, next);
     if (!userRef) return;
-    await forward(res, `/consent?${new URLSearchParams({ user_ref: userRef })}`);
+    await forward(res, `/consent?${new URLSearchParams({ user_ref: userRef })}`, { headers: deciderHeaders });
   });
 
   // POST /api/idp-approvals/consent/grant|revoke { agent, scope }

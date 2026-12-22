@@ -26,6 +26,7 @@ let createServer: typeof import('../server.js')['createServer'];
 
 beforeAll(() => {
   process.env.APPROVAL_SERVICE_URL = 'http://approval-service.services-dev.svc.cluster.local:3009';
+  process.env.APPROVAL_SERVICE_TOKEN = 'svc-token';
   jest.resetModules();
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   ({ createServer } = require('../server.js'));
@@ -33,6 +34,7 @@ beforeAll(() => {
 
 afterAll(() => {
   delete process.env.APPROVAL_SERVICE_URL;
+  delete process.env.APPROVAL_SERVICE_TOKEN;
 });
 
 beforeEach(() => jest.resetAllMocks());
@@ -85,6 +87,10 @@ describe('sync_app approval gate (APPROVAL_SERVICE_URL set)', () => {
     expect(consumeUrl).toBe('http://approval-service.services-dev.svc.cluster.local:3009/approvals/abc-1/consume');
     expect(consumeInit.method).toBe('POST');
     expect(JSON.parse(consumeInit.body)).toEqual({ action: 'sync_app', target: 'my-app', consumed_by: 'release-agent' });
+    // Both approval-service calls carry the service token; the ArgoCD call doesn't.
+    expect(fetchMock().mock.calls[0][1].headers.Authorization).toBe('Bearer svc-token');
+    expect(consumeInit.headers.Authorization).toBe('Bearer svc-token');
+    expect(consumeInit.headers['Content-Type']).toBe('application/json');
   });
 
   it('refuses to reuse an approval that was already consumed', async () => {

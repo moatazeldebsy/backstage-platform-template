@@ -95,7 +95,7 @@ The page requires `bootstrap-ai.sh --adp` to have run: it reveals the route in t
 
 ## API reference
 
-Base URL: `http://approval-service.idp.local` (local) · `http://approval-service.services-dev.svc.cluster.local:3009` (in-cluster) · `/api/proxy/approval-service` (through Backstage).
+Base URL: `http://approval-service.idp.local` (local) · `http://approval-service.services-dev.svc.cluster.local:3009` (in-cluster). People go through Backstage's `/api/idp-approvals` routes (`idpApprovalDecision.ts`), which add the token. Every endpoint except `/healthz`, `/ready` and `/metrics` needs a token: see [Service token](#service-token) and [Decider token](#decider-token).
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
@@ -109,7 +109,7 @@ Base URL: `http://approval-service.idp.local` (local) · `http://approval-servic
 
 ### Decider token
 
-`POST /approvals/:id/decide`, `/consent/grant` and `/consent/revoke` require `Authorization: Bearer <DECIDER_TOKEN>`. Without it they return **401**. The other endpoints stay open to the MCP servers. The token's job is to make sure only Backstage can record a human decision: `idpApprovalDecision.ts` sends it along with the verified `decided_by`. Before this, anything that could reach approval-service could approve under any name. Locally that was anything on your machine, through `approval-service.idp.local`.
+`POST /approvals/:id/decide`, `/consent/grant` and `/consent/revoke` require `Authorization: Bearer <DECIDER_TOKEN>`. Without it they return **401**. The other endpoints need the [service token](#service-token). The decider token's job is to make sure only Backstage can record a human decision: `idpApprovalDecision.ts` sends it along with the verified `decided_by`. Before this, anything that could reach approval-service could approve under any name. Locally that was anything on your machine, through `approval-service.idp.local`.
 
 | Where | What holds the token |
 |---|---|
@@ -119,10 +119,23 @@ Base URL: `http://approval-service.idp.local` (local) · `http://approval-servic
 
 `bootstrap-ai.sh --adp` creates all three. It reuses an existing token, and restarts approval-service and Backstage when the value changes. It **fails closed**: if `DECIDER_TOKEN` is unset, those three endpoints return **503** rather than accepting unauthenticated calls. If Backstage has no token, it logs a warning at startup and approve/deny fails with 401.
 
-To call them by hand as an admin (granting consent, the end-to-end test below):
+### Service token
+
+Every other endpoint (`/policy/check`, creating, listing, reading and consuming approvals, `/consent/check`, `GET /consent`) requires `Authorization: Bearer <SERVICE_TOKEN>`, or the decider token. Without either it returns **401**. Before this, anything that could reach approval-service could file approval requests, read every pending request with its parameters, or use up another agent's approval.
+
+| Where | What holds the token |
+|---|---|
+| approval-service | `SERVICE_TOKEN` from Secret `approval-service-auth` (namespace `services-dev`) |
+| `idp-mcp-server`, `argocd-mcp-server`, `github-mcp-server` | `APPROVAL_SERVICE_TOKEN`, from the same Secret's `SERVICE_TOKEN` key (`helm-values-*.yaml`) |
+| Backstage | Sends its decider token, which approval-service also accepts here. The Approvals page lists through `GET /api/idp-approvals/approvals` |
+
+`bootstrap-ai.sh --adp` generates `SERVICE_TOKEN` next to `DECIDER_TOKEN`, reuses it when it exists, and restarts approval-service and the three MCP servers when it's new. With neither token set, these endpoints fail closed with **503**. The Secret lives in `services-dev` only: an MCP server running from `helm-values-staging.yaml` or `helm-values-prod.yaml` in another namespace needs a copy of `approval-service-auth` there, or its gated calls are refused with 401.
+
+To call approval-service by hand as an admin (granting consent, the end-to-end test below):
 
 ```bash
 DECIDER_TOKEN=$(kubectl get secret approval-service-auth -n services-dev -o jsonpath='{.data.DECIDER_TOKEN}' | base64 -d)
+SERVICE_TOKEN=$(kubectl get secret approval-service-auth -n services-dev -o jsonpath='{.data.SERVICE_TOKEN}' | base64 -d)
 ```
 
 `decide` is guarded by `WHERE status = 'pending'`, so a second decision on the same approval returns **409** rather than overwriting the first — decisions are immutable once made.
@@ -159,11 +172,13 @@ kubectl get deploy argocd-mcp-server -n services-dev -o jsonpath='{..env}' | tr 
 
 # 1. policy says prod needs a human
 curl -s http://approval-service.idp.local/policy/check \
+  -H "authorization: Bearer $SERVICE_TOKEN" \
   -H 'content-type: application/json' \
   -d '{"action":"sync_app","target":"prod-payments-api"}'
 
 # 2. agent requests approval → pending
 ID=$(curl -s http://approval-service.idp.local/approvals \
+  -H "authorization: Bearer $SERVICE_TOKEN" \
   -H 'content-type: application/json' \
   -d '{"action":"sync_app","agent":"release-agent","target":"prod-payments-api",
        "context":{"reason":"deploy v1.4.2 after green CI"}}' | jq -r .id)
@@ -234,7 +249,8 @@ Consent and approval are independent gates that both apply to the same call: con
 |---|---|
 | Mutating tools succeed with no approval | `APPROVAL_SERVICE_URL` unset on that tool server. Check the pod's env, not the values file — a live sync can differ from git. Look for the "approval gate disabled" warning in the pod logs |
 | `/approvals` 404s or is missing from the nav | AI overlay written with the layer off, or Backstage not restarted since |
-| Approvals page shows an HTTP error | `approval-service` not running, or the proxy target in `app-config.local.yaml` / `app-config.aws.yaml` unreachable |
+| Approvals page shows an HTTP error | `approval-service` not running, or the proxy target in `app-config.local.yaml` / `app-config.aws.yaml` (which `/api/idp-approvals` reads) unreachable. HTTP 401: Backstage's decider token doesn't match `approval-service-auth` |
+| Gated agent calls fail with `HTTP 401` | The MCP server has no `APPROVAL_SERVICE_TOKEN`, or it started before the Secret had `SERVICE_TOKEN`. Re-run `bootstrap-ai.sh --adp`, or `kubectl rollout restart deployment/<mcp-server> -n services-dev` |
 | Pod crash-loops on start | Postgres unreachable — locally the compose Postgres must be up and reachable at `host.docker.internal:5432`; on AWS `approval-service-db` is copied from `backstage-secrets`, which requires `bootstrap.sh` to have run |
 | Policy edits have no effect | Policy is cached — `kubectl rollout restart deployment/approval-service -n services-dev` |
 | `409` on every decide | The approval was already decided; decisions are one-shot by design |

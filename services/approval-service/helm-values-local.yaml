@@ -62,6 +62,15 @@ env:
         name: approval-service-auth
         key: DECIDER_TOKEN
         optional: true
+  # Bearer token required on every other approval, policy and consent endpoint.
+  # Same Secret; the MCP servers in services-dev read it. Without it (and
+  # without DECIDER_TOKEN) those endpoints fail closed (503).
+  - name: SERVICE_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: approval-service-auth
+        key: SERVICE_TOKEN
+        optional: true
   # Reuses the Backstage Postgres instance (pgvector image) rather than standing up
   # new infra — see docs/agentic-platform.md Phase 4. In local Kind, the postgres
   # container from local/backstage/docker-compose.yml is only reachable from cluster
