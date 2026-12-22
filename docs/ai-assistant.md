@@ -81,6 +81,13 @@ versioned in Git. `scripts/sync-agent-prompts.py --push` mirrors them to Langfus
 for review; `--check` and `--check-evals` fail CI when Langfuse or the DeepEval
 copy drifts from the CRD.
 
+**Weekly eval.** The `llm-eval-weekly` CronWorkflow (`kubernetes/argo-workflows/workflowtemplates/`)
+runs `test-suites/test-deepeval` every Monday at 06:00 UTC through the
+`llm-eval-pipeline` WorkflowTemplate, so quality drift shows up even when no PR
+touches a prompt. The pass rate goes to MLflow's `llm-evals` experiment, and a
+run under 80% shows as Failed in the Argo Workflows UI. Run it now with
+`argo submit -n ml-platform --from cronwf/llm-eval-weekly`.
+
 ## Models
 
 | ModelConfig | Model | Notes |
@@ -100,7 +107,9 @@ tools still work but model calls fail.
 The gateway forwards the **caller's own LiteLLM key**, and LiteLLM checks it: no
 key or a bad key gets 401, an over-budget key 429. The built-in agents share one
 platform key, which `bootstrap-ai.sh` mints into the `kagent-litellm` Secret
-(alias `kagent-platform-agents`, optional cap `KAGENT_AGENTS_BUDGET_USD`). See
+(alias `kagent-platform-agents`, optional cap `KAGENT_AGENTS_BUDGET_USD`). The
+weekly eval's judge has its own key in the `llm-eval-litellm` Secret (alias
+`llm-eval-weekly`, `LLM_EVAL_BUDGET_USD` a month, default $5). See
 [ADR-0007](design/adr-0007-ai-gateway.md), [ADR-0008](design/adr-0008-litellm-multiprovider-gateway.md)
 and [ADR-0010](design/adr-0010-ai-gateway-caller-identity.md).
 
