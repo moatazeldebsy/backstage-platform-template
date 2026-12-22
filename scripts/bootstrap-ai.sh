@@ -558,6 +558,8 @@ if $DESTROY; then
   helm uninstall agent-event-router --namespace services-dev 2>/dev/null || true
   kubectl delete secret kagent-anthropic -n kagent 2>/dev/null || true
   kubectl delete secret kagent-litellm -n kagent 2>/dev/null || true
+  kubectl delete secret llm-eval-litellm -n ml-platform 2>/dev/null || true
+  kubectl delete cronworkflow llm-eval-weekly -n ml-platform 2>/dev/null || true
   kubectl delete secret kagent-openai -n kagent 2>/dev/null || true
   # LiteLLM (ADR-0008) — torn down unconditionally, same reasoning as Ollama
   # above: it's opt-in on local but must not be left behind after --destroy.
@@ -1678,25 +1680,26 @@ if [[ "$LITELLM" == "true" ]]; then
     check "LITELLM_MASTER_KEY set on the Backstage deployment"
   fi
 
-  # The built-in agents' own LiteLLM virtual key (ADR-0010). The AI Gateway
-  # no longer substitutes the master key, so every caller presents its own
-  # key and LiteLLM authenticates it, applies its budget and records its spend.
-  # The agents' ModelConfigs read this from the kagent-litellm Secret.
+  # LiteLLM virtual keys for in-cluster model callers (ADR-0010). The AI
+  # Gateway no longer substitutes the master key, so every caller presents its
+  # own key and LiteLLM authenticates it, applies its budget and records its
+  # spend.
   #
   # Runs inside the LiteLLM pod, using that pod's own master key, so this
   # script never handles the master key. The current key goes in on stdin and
   # the result comes back on stdout, and neither is printed. Idempotent: a key
   # LiteLLM still accepts is reused (and its budget updated); otherwise any
   # key with the same alias is deleted and a new one minted.
-  # KAGENT_AGENTS_BUDGET_USD (optional) caps all built-in agents together.
-  _ensure_agents_litellm_key() {
-    local current new_key
-    current=$(kubectl get secret kagent-litellm -n kagent -o jsonpath='{.data.ANTHROPIC_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  #   $1 namespace  $2 Secret  $3 key alias  $4 purpose
+  #   $5 max budget in USD (optional)  $6 budget duration, e.g. 30d (optional)
+  _ensure_litellm_key() {
+    local ns="$1" secret="$2" alias="$3" purpose="$4" budget="${5:-}" duration="${6:-}" current new_key
+    current=$(kubectl get secret "$secret" -n "$ns" -o jsonpath='{.data.ANTHROPIC_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
     new_key=$(printf '%s' "$current" | kubectl exec -i -n ml-platform deploy/litellm -- \
       python3 -c '
 import json, os, sys, urllib.error, urllib.parse, urllib.request
-base, alias = "http://localhost:4000", "kagent-platform-agents"
-budget = sys.argv[1] if len(sys.argv) > 1 else ""
+base = "http://localhost:4000"
+alias, purpose, budget, duration = sys.argv[1:5]
 current = sys.stdin.read().strip()
 def call(path, body=None):
     req = urllib.request.Request(base + path,
@@ -1705,11 +1708,16 @@ def call(path, body=None):
                  "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)
+limits = {}
+if budget:
+    limits["max_budget"] = float(budget)
+    if duration:
+        limits["budget_duration"] = duration
 if current.startswith("sk-"):
     try:
         call("/key/info?key=" + urllib.parse.quote(current))
-        if budget:
-            call("/key/update", {"key": current, "max_budget": float(budget)})
+        if limits:
+            call("/key/update", {"key": current, **limits})
         print(current)
         sys.exit(0)
     except urllib.error.HTTPError:
@@ -1718,20 +1726,32 @@ try:
     call("/key/delete", {"key_aliases": [alias]})
 except urllib.error.HTTPError:
     pass
-body = {"key_alias": alias, "metadata": {"owner": "platform", "purpose": "built-in KAgent agents"}}
-if budget:
-    body["max_budget"] = float(budget)
+body = {"key_alias": alias, "metadata": {"owner": "platform", "purpose": purpose}, **limits}
 print(call("/key/generate", body)["key"])
-' "${KAGENT_AGENTS_BUDGET_USD:-}") || return 1
+' "$alias" "$purpose" "$budget" "$duration") || return 1
     [[ "$new_key" == sk-* ]] || return 1
-    printf '%s' "$new_key" | kubectl create secret generic kagent-litellm -n kagent \
+    printf '%s' "$new_key" | kubectl create secret generic "$secret" -n "$ns" \
       --from-file=ANTHROPIC_API_KEY=/dev/stdin --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   }
-  if _ensure_agents_litellm_key; then
+
+  # The built-in agents' key. Their ModelConfigs read it from the kagent-litellm
+  # Secret. KAGENT_AGENTS_BUDGET_USD (optional) caps all built-in agents together.
+  if _ensure_litellm_key kagent kagent-litellm kagent-platform-agents \
+      "built-in KAgent agents" "${KAGENT_AGENTS_BUDGET_USD:-}"; then
     check "Secret kagent-litellm ready (the built-in agents' LiteLLM key${KAGENT_AGENTS_BUDGET_USD:+, budget \$${KAGENT_AGENTS_BUDGET_USD}})"
   else
     warn "Could not mint the agents' LiteLLM key. Agents will get 401 from LiteLLM until it exists."
     warn "  Check: kubectl logs -n ml-platform deploy/litellm, then re-run bootstrap-ai.sh"
+  fi
+
+  # The weekly LLM eval's judge key (CronWorkflow llm-eval-weekly, read by
+  # llm-eval-pipeline from the llm-eval-litellm Secret). Monthly budget,
+  # LLM_EVAL_BUDGET_USD, default $5.
+  if _ensure_litellm_key ml-platform llm-eval-litellm llm-eval-weekly \
+      "weekly LLM eval judge" "${LLM_EVAL_BUDGET_USD:-5}" 30d; then
+    check "Secret llm-eval-litellm ready (weekly LLM eval key, budget \$${LLM_EVAL_BUDGET_USD:-5} a month)"
+  else
+    warn "Could not mint the LLM eval key. The weekly eval run will fail with 401 until it exists."
   fi
 else
   if [[ "$DEPLOY_MODE" == "local" ]]; then
