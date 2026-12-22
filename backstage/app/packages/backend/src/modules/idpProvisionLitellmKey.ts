@@ -77,7 +77,7 @@ export function createProvisionLitellmKeyAction() {
       input: {
         serviceName: z => z.string().describe('Name of the owning service — becomes the LiteLLM key_alias (must be unique)'),
         budgetUsd: z => z.number().optional().describe('Monthly spend budget in USD (default: 50)'),
-        durationDays: z => z.number().optional().describe('Key validity in days (default: 30)'),
+        durationDays: z => z.number().optional().describe('Key validity in days (default: no expiry)'),
         awsRegion: z => z.string().optional().describe('AWS region for Secrets Manager (default: us-east-1)'),
       },
       output: {
@@ -91,7 +91,7 @@ export function createProvisionLitellmKeyAction() {
     async handler(ctx) {
       const { serviceName, awsRegion = 'us-east-1' } = ctx.input;
       const budgetUsd = (ctx.input.budgetUsd as number | undefined) ?? 50;
-      const durationDays = (ctx.input.durationDays as number | undefined) ?? 30;
+      const durationDays = ctx.input.durationDays as number | undefined;
 
       // Defense in depth: the ai-agent-kagent template's own JSON Schema
       // already constrains this (pattern: '^[a-z][a-z0-9-]{2,30}$'), but that
@@ -120,14 +120,17 @@ export function createProvisionLitellmKeyAction() {
 
       // budget_duration resets spend every 30 days, so max_budget is the monthly
       // budget the template promises; without it the budget is one-off.
-      // `duration` is separate: how long the key itself is valid.
+      // `duration` is separate: how long the key itself is valid. It is omitted
+      // unless asked for, so the key doesn't expire: nothing rotates these
+      // keys, and an expired one turns every model call of the service into a
+      // 401 that only a re-scaffold fixes.
       const generated = await litellmRequest<LitellmKeyGenerateResponse>(baseUrl, masterKey, '/key/generate', {
         method: 'POST',
         body: JSON.stringify({
           key_alias: keyAlias,
           max_budget: budgetUsd,
           budget_duration: '30d',
-          duration: `${durationDays}d`,
+          ...(durationDays ? { duration: `${durationDays}d` } : {}),
         }),
       });
 
