@@ -33,6 +33,10 @@ spec:
         description: Git URL of the repo holding the deepeval suite
       - name: suite-revision
         value: main
+      # Directory inside suite-repo that holds requirements.txt and tests/.
+      # "." for a repo that is the suite; test-suites/test-deepeval for this one.
+      - name: suite-path
+        value: "."
       - name: python-version
         value: "3.11"
       # Fails the run when the pass rate drops below this. Pre-promotion gates
@@ -99,11 +103,28 @@ spec:
         image: python:{{workflow.parameters.python-version}}-slim
         workingDir: /work
         command: ["/bin/sh", "-c"]
+        # A suite may write its own /tmp/pass-rate. Otherwise the rate comes
+        # from pytest's JUnit report: passed / (run - skipped). A failed install
+        # or a run that produced no report leaves 0.0, which fails the gate.
         args:
-          - >-
-            pip install --quiet -r requirements.txt &&
-            python -m pytest tests/ -q || true;
-            test -f /tmp/pass-rate || echo "0.0" > /tmp/pass-rate
+          - |
+            cd "{{workflow.parameters.suite-path}}" &&
+              pip install --quiet -r requirements.txt &&
+              python -m pytest tests/ -q --junitxml=/tmp/junit.xml || true
+            test -f /tmp/pass-rate && exit 0
+            python - <<'PY'
+            import xml.etree.ElementTree as ET
+            try:
+                r = ET.parse('/tmp/junit.xml').getroot()
+                s = r if r.tag == 'testsuite' else r.find('testsuite')
+                n = int(s.get('tests', 0)) - int(s.get('skipped', 0))
+                bad = int(s.get('failures', 0)) + int(s.get('errors', 0))
+                rate = (n - bad) / n if n > 0 else 0.0
+            except Exception:
+                rate = 0.0
+            open('/tmp/pass-rate', 'w').write(f'{rate:.4f}')
+            print(f'pass_rate={rate:.4f}')
+            PY
         env:
           # Reaches the in-cluster endpoints that are the whole reason this runs
           # here rather than in CI.
@@ -119,6 +140,18 @@ spec:
           # dropped, which is how traces go missing without an error.
           - name: OTEL_EXPORTER_OTLP_PROTOCOL
             value: http/protobuf
+          # The judge model is reached through the AI gateway, like every other
+          # model call (ADR-0007). The gateway forwards the caller's own LiteLLM
+          # key (ADR-0010): bootstrap-ai.sh mints llm-eval-litellm with a small
+          # monthly budget. Without it the judge calls get 401 and the run fails.
+          - name: ANTHROPIC_BASE_URL
+            value: http://ai-gateway.ml-platform.svc.cluster.local:3000
+          - name: ANTHROPIC_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: llm-eval-litellm
+                key: ANTHROPIC_API_KEY
+                optional: true
         envFrom:
           - secretRef:
               name: langfuse-otel
