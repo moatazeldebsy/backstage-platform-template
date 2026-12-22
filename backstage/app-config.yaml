@@ -202,6 +202,11 @@ catalog:
       target: /catalog/services/contract-mcp-server/catalog-info.yaml
       rules:
         - allow: [Component]
+    # KAgent agents and the MCP servers without their own entity
+    - type: file
+      target: /catalog/ai-agents.yaml
+      rules:
+        - allow: [Component]
     # ── AI / ML / MCP Platform ───────────────────────────────────────────────
     - type: file
       target: /catalog/resources/ai-platform.yaml

@@ -1,0 +1,377 @@
+# KAgent agents and the MCP servers that had no catalog entity yet.
+#
+# Agents: one Component (type ai-agent) per manifest in kubernetes/kagent/*-agent.yaml,
+# except idp-assistant, which has its own entity in services/idp-assistant/.
+# dependsOn lists the MCP servers that own the tools in the agent's toolNames
+# (tool owners as scripts/validate-mcp-tool-names.py finds them). When an agent's
+# toolNames change, update its dependsOn here.
+#
+# MCP servers: argocd, cost, github, incident and security. contract-, idp- and
+# qa-mcp-server are described elsewhere (see all-entities.yaml).
+#
+# Registered in app-config.yaml, app-config.local.yaml and all-entities.yaml.
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: contract-assistant
+  title: Contract Assistant
+  description: "Contract Testing assistant — registers API specs, detects breaking changes, generates Pact consumer tests, and validates provider/consumer compatibility."
+  annotations:
+    backstage.io/kubernetes-id: contract-assistant
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: contract-assistant
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:contract-mcp-server
+    - component:idp-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: cost-agent
+  title: Cost Agent
+  description: "Cost agent — analyses team spend, forecasts overruns, lists budget breaches, and recommends rightsizing."
+  annotations:
+    backstage.io/kubernetes-id: cost-agent
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: cost-agent
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:cost-mcp-server
+    - component:idp-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: incident-agent
+  title: Incident Agent
+  description: "Incident agent — triages firing alerts, tracks open incidents, surfaces relevant runbooks, and posts status updates."
+  annotations:
+    backstage.io/kubernetes-id: incident-agent
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: incident-agent
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:idp-mcp-server
+    - component:incident-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: onboarding-agent
+  title: Onboarding Agent
+  description: "Onboarding agent — helps new engineers find the right template, docs, and team ownership without a new MCP server (reuses idp-mcp-server's catalog/RAG tools)."
+  annotations:
+    backstage.io/kubernetes-id: onboarding-agent
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: onboarding-agent
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:idp-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: platform-assistant
+  title: Platform Assistant
+  description: "Unified platform assistant — single entry point across IDP, QA, contract, release, and cost capabilities with persistent user memory."
+  annotations:
+    backstage.io/kubernetes-id: platform-assistant
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: platform-assistant
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:argocd-mcp-server
+    - component:contract-mcp-server
+    - component:cost-mcp-server
+    - component:idp-mcp-server
+    - component:qa-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: provisioning-agent
+  title: Provisioning Agent
+  description: "Provisioning agent — turns a resource request into the right golden-path template, shows the cost, and submits it for human approval."
+  annotations:
+    backstage.io/kubernetes-id: provisioning-agent
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: provisioning-agent
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:cost-mcp-server
+    - component:idp-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: qa-assistant
+  title: Qa Assistant
+  description: "QA platform assistant — discovers and scaffolds test suites, searches the testing catalog, and queries test metrics."
+  annotations:
+    backstage.io/kubernetes-id: qa-assistant
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: qa-assistant
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: qa-platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:github-mcp-server
+    - component:idp-mcp-server
+    - component:qa-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: release-agent
+  title: Release Agent
+  description: "Release agent — manages ArgoCD application syncs, rollbacks, and health checks across environments."
+  annotations:
+    backstage.io/kubernetes-id: release-agent
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: release-agent
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:argocd-mcp-server
+    - component:idp-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: security-agent
+  title: Security Agent
+  description: "Security agent — surfaces vulnerable dependencies, overdue secret rotations, and cluster policy violations."
+  annotations:
+    backstage.io/kubernetes-id: security-agent
+    backstage.io/kubernetes-namespace: kagent
+    langfuse.com/service-name: security-agent
+  tags:
+    - ai
+    - agent
+    - kagent
+  links:
+    - url: http://kagent.idp.local
+      title: KAgent UI
+spec:
+  type: ai-agent
+  lifecycle: experimental
+  owner: platform-team
+  system: ai-agents
+  dependsOn:
+    - resource:kagent
+    - resource:litellm
+    - component:idp-mcp-server
+    - component:security-mcp-server
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: argocd-mcp-server
+  title: ArgoCD MCP Server
+  description: "MCP server exposing ArgoCD application management as AI tools (5 tools, served through the AI gateway)."
+  annotations:
+    backstage.io/kubernetes-id: argocd-mcp-server
+    prometheus.io/scrape: "true"
+    grafana/alert-label-selector: service=argocd-mcp-server
+  tags:
+    - mcp
+    - ai
+    - typescript
+spec:
+  type: mcp-server
+  lifecycle: experimental
+  owner: platform-team
+  system: idp-platform
+  dependsOn:
+    - resource:kagent
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: cost-mcp-server
+  title: Cost MCP Server
+  description: "MCP server exposing OpenCost spend and budget data as AI tools (5 tools, served through the AI gateway)."
+  annotations:
+    backstage.io/kubernetes-id: cost-mcp-server
+    prometheus.io/scrape: "true"
+    grafana/alert-label-selector: service=cost-mcp-server
+  tags:
+    - mcp
+    - ai
+    - typescript
+spec:
+  type: mcp-server
+  lifecycle: experimental
+  owner: platform-team
+  system: idp-platform
+  dependsOn:
+    - resource:kagent
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: github-mcp-server
+  title: GitHub MCP Server
+  description: "MCP server exposing GitHub API operations as AI tools (5 tools, served through the AI gateway)."
+  annotations:
+    backstage.io/kubernetes-id: github-mcp-server
+    prometheus.io/scrape: "true"
+    grafana/alert-label-selector: service=github-mcp-server
+  tags:
+    - mcp
+    - ai
+    - typescript
+spec:
+  type: mcp-server
+  lifecycle: experimental
+  owner: platform-team
+  system: idp-platform
+  dependsOn:
+    - resource:kagent
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: incident-mcp-server
+  title: Incident MCP Server
+  description: "MCP server exposing incident tracking, alert history, runbooks, and notifications as AI tools (7 tools, served through the AI gateway)."
+  annotations:
+    backstage.io/kubernetes-id: incident-mcp-server
+    prometheus.io/scrape: "true"
+    grafana/alert-label-selector: service=incident-mcp-server
+  tags:
+    - mcp
+    - ai
+    - typescript
+spec:
+  type: mcp-server
+  lifecycle: experimental
+  owner: platform-team
+  system: idp-platform
+  dependsOn:
+    - resource:kagent
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: security-mcp-server
+  title: Security MCP Server
+  description: "MCP server exposing Dependabot alerts, secret-rotation status, and Kyverno policy violations as AI tools (3 tools, served through the AI gateway)."
+  annotations:
+    backstage.io/kubernetes-id: security-mcp-server
+    prometheus.io/scrape: "true"
+    grafana/alert-label-selector: service=security-mcp-server
+  tags:
+    - mcp
+    - ai
+    - typescript
+spec:
+  type: mcp-server
+  lifecycle: experimental
+  owner: platform-team
+  system: idp-platform
+  dependsOn:
+    - resource:kagent
