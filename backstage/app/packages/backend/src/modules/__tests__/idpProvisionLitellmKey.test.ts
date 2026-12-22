@@ -130,6 +130,21 @@ describe('idp:provision-litellm-key', () => {
     expect(capturedBody).toMatchObject({ key_alias: 'checkout', max_budget: 200, budget_duration: '30d', duration: '90d' });
   });
 
+  it('mints a key that does not expire when no durationDays is given', async () => {
+    let capturedBody: any;
+    mockFetchJson((url, init) => {
+      if (url.includes('/key/generate')) {
+        capturedBody = JSON.parse(String(init.body));
+        return { status: 200, body: { key: 'sk-x', token_id: 'tok_x' } };
+      }
+      return undefined;
+    });
+    const { ctx } = makeCtx({ serviceName: 'checkout' });
+    await action.handler(ctx);
+    expect(capturedBody).toMatchObject({ key_alias: 'checkout', max_budget: 50, budget_duration: '30d' });
+    expect(capturedBody).not.toHaveProperty('duration');
+  });
+
   // A key whose raw value was never stored is unusable: LiteLLM returns the raw
   // value only from /key/generate. Left behind, its alias makes every retry hit
   // the 400 reuse path, which "succeeds" with no Secret, so the service's model

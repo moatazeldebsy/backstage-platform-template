@@ -10,6 +10,8 @@
  * 5. Listing the service's GitOps files (services/<name>/**) in the platform
  *    repo, so the template can open a PR deleting them. Without that PR the
  *    idp-services ApplicationSet keeps deploying a decommissioned service.
+ * 6. Revoking the service's LiteLLM virtual key, if it has one. Template keys
+ *    don't expire, so without this a decommissioned service's key stays valid.
  */
 import { createBackendModule, coreServices } from '@backstage/backend-plugin-api';
 import { scaffolderActionsExtensionPoint } from '@backstage/plugin-scaffolder-node';
@@ -19,6 +21,7 @@ import {
   ScmIntegrations,
 } from '@backstage/integration';
 import { CatalogClient } from '@backstage/catalog-client';
+import { revokeLitellmKey } from './idpProvisionLitellmKey';
 
 type CatalogLocation = { id: string; type: string; target: string };
 
@@ -145,6 +148,7 @@ export function createDecommissionServiceAction(options: {
       let originLocation: string = '';
       let ghOwner: string = '';
       let ghRepo: string = '';
+      let litellmKeyId: string = '';
 
       try {
         const entityResp = await fetch(
@@ -162,6 +166,8 @@ export function createDecommissionServiceAction(options: {
         entityUid = entity.metadata.uid;
         originLocation =
           entity.metadata.annotations?.['backstage.io/managed-by-origin-location'] ?? '';
+        litellmKeyId =
+          entity.metadata.annotations?.['backstage.io/litellm-virtual-key-id'] ?? '';
 
         const projectSlug =
           entity.metadata.annotations?.['github.com/project-slug'];
@@ -381,6 +387,28 @@ export function createDecommissionServiceAction(options: {
         }
       }
       ctx.output('gitopsFiles', gitopsFiles);
+
+      // Step 7: Revoke the LiteLLM virtual key. Best-effort like step 6: the
+      // service is already gone from GitHub and the catalog, so a failure is
+      // reported with what to do rather than failing the run.
+      if (litellmKeyId) {
+        // name is the service's key_alias (idp:provision-litellm-key uses the
+        // template's name parameter for both). Aliases are bare names, so only
+        // the entity the templates create, component:default/<name>, may claim
+        // one: an entity of another kind or namespace with the same name could
+        // otherwise carry a real service's key id and pass the alias check.
+        const ownsAlias = kind.toLowerCase() === 'component' && namespace === 'default';
+        const problem = ownsAlias
+          ? await revokeLitellmKey(litellmKeyId, name)
+          : `only component:default/<name> entities have template-minted keys, and this is ${kind}:${namespace}/${name}`;
+        if (problem) {
+          ctx.logger.warn(
+            `Could not revoke LiteLLM key ${litellmKeyId} (${problem}). Delete it in the LiteLLM UI, or it stays valid up to its monthly budget.`,
+          );
+        } else {
+          ctx.logger.info(`Revoked LiteLLM key ${litellmKeyId}`);
+        }
+      }
 
       // Return summary
       const repoInfo = ghOwner && ghRepo ? `${ghOwner}/${ghRepo}` : '(no GitHub repo)';
