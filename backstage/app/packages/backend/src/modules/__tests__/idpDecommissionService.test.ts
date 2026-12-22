@@ -51,7 +51,8 @@ function mockFetchSequence(responses: Array<{ ok: boolean; status?: number; json
 
 const options = {
   integrations: {} as ScmIntegrations,
-  discovery: { getBaseUrl: jest.fn().mockResolvedValue('http://catalog.internal') },
+  // Real discovery returns the plugin's base URL, /api/catalog included.
+  discovery: { getBaseUrl: jest.fn().mockResolvedValue('http://catalog.internal/api/catalog') },
   auth: {
     getOwnServiceCredentials: jest.fn().mockResolvedValue({}),
     getPluginRequestToken: jest.fn().mockResolvedValue({ token: 'plugin-token' }),
@@ -125,6 +126,15 @@ describe('idp:decommission-service', () => {
       confirmationText: 'payments-api',
     });
     await action.handler(ctx);
+    // The catalog rejects an unauthenticated user lookup with 401.
+    expect(mockGetEntityByName).toHaveBeenCalledWith(
+      { kind: 'User', namespace: 'default', name: 'alice' },
+      { token: 'plugin-token' },
+    );
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://catalog.internal/api/catalog/entities/by-name/component/default/payments-api',
+    );
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer plugin-token');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(outputs.summary).toContain('no GitHub repo');
   });

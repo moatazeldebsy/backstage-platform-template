@@ -95,7 +95,7 @@ export function createDecommissionServiceAction(options: {
         throw new Error('Cannot determine current user entity ref.');
       }
 
-      const token = await options.auth.getPluginRequestToken({
+      const { token } = await options.auth.getPluginRequestToken({
         onBehalfOf: await options.auth.getOwnServiceCredentials(),
         targetPluginId: 'catalog',
       });
@@ -118,11 +118,10 @@ export function createDecommissionServiceAction(options: {
         // a ReferenceError into the same catch.
         let userEntity;
         try {
-          userEntity = await catalogClient.getEntityByName({
-            kind: 'User',
-            namespace: userNs,
-            name: userName,
-          });
+          userEntity = await catalogClient.getEntityByName(
+            { kind: 'User', namespace: userNs, name: userName },
+            { token },
+          );
         } catch (e: any) {
           ctx.logger.warn(
             `Failed to fetch user entity for admin check: ${e.message}. Proceeding without group verification.`,
@@ -152,7 +151,7 @@ export function createDecommissionServiceAction(options: {
 
       try {
         const entityResp = await fetch(
-          `${catalogUrl}/api/catalog/entities/by-name/${kind}/${namespace}/${name}`,
+          `${catalogUrl}/entities/by-name/${kind}/${namespace}/${name}`,
           {
             headers: { Authorization: `Bearer ${token}` },
           },
@@ -293,7 +292,7 @@ export function createDecommissionServiceAction(options: {
       // provider's orphanStrategy once their idp topics are gone (Step 4).
       if (originLocation) {
         const authHeader = { Authorization: `Bearer ${token}` };
-        const locationsResp = await fetch(`${catalogUrl}/api/catalog/locations`, {
+        const locationsResp = await fetch(`${catalogUrl}/locations`, {
           headers: authHeader,
         });
         if (!locationsResp.ok) {
@@ -307,7 +306,7 @@ export function createDecommissionServiceAction(options: {
         const match = locations.find(l => `${l.type}:${l.target}` === originLocation);
         if (match) {
           const deleteResp = await fetch(
-            `${catalogUrl}/api/catalog/locations/${match.id}`,
+            `${catalogUrl}/locations/${match.id}`,
             { method: 'DELETE', headers: authHeader },
           );
           if (!deleteResp.ok && deleteResp.status !== 404) {
@@ -327,7 +326,7 @@ export function createDecommissionServiceAction(options: {
       // Step 5b: Unregister entity from catalog
       try {
         const unregisterResp = await fetch(
-          `${catalogUrl}/api/catalog/entities/by-uid/${entityUid}`,
+          `${catalogUrl}/entities/by-uid/${entityUid}`,
           {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${token}` },
