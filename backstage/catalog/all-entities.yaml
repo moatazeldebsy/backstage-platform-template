@@ -49,6 +49,7 @@ spec:
     # ── Platform services described under backstage/catalog/services ─────────
     - ./services/idp-assistant/catalog-info.yaml
     - ./services/contract-mcp-server/catalog-info.yaml
+    - ./ai-agents.yaml
 
     # ── Resources ────────────────────────────────────────────────────────────
     - ./resources/ai-platform.yaml

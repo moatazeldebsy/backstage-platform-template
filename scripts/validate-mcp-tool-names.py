@@ -54,6 +54,60 @@ def collect() -> dict[str, set[str]]:
     return owners
 
 
+AGENT_ENTITIES = REPO / "backstage" / "catalog" / "ai-agents.yaml"
+
+
+def agent_tools() -> dict[str, set[str]]:
+    """agent name -> tool names in its toolNames lists (kubernetes/kagent/*-agent.yaml)."""
+    agents: dict[str, set[str]] = {}
+    for path in sorted((REPO / "kubernetes" / "kagent").glob("*-agent.yaml")):
+        text = path.read_text(encoding="utf-8")
+        name = re.search(r"^  name: (\S+)", text, re.MULTILINE)
+        if not name:
+            continue
+        tools: set[str] = set()
+        for block in re.finditer(r"toolNames:\n((?:[ \t]+- .*\n)+)", text):
+            tools |= set(re.findall(r"- (\S+)", block.group(1)))
+        agents[name.group(1)] = tools
+    return agents
+
+
+def entity_mcp_deps() -> dict[str, set[str]]:
+    """agent name -> component:*-mcp-server entries in its dependsOn (ai-agents.yaml)."""
+    deps: dict[str, set[str]] = {}
+    for doc in AGENT_ENTITIES.read_text(encoding="utf-8").split("\n---\n"):
+        if "type: ai-agent" not in doc:
+            continue
+        name = re.search(r"^  name: (\S+)", doc, re.MULTILINE)
+        if name:
+            deps[name.group(1)] = set(re.findall(r"- component:(\S+-mcp-server)", doc))
+    return deps
+
+
+def check_agents(owners: dict[str, set[str]]) -> list[str]:
+    """Every toolNames entry must exist on a server, and each agent entity's
+    dependsOn must name exactly the servers that own its tools."""
+    errors: list[str] = []
+    entities = entity_mcp_deps()
+    for agent, tools in sorted(agent_tools().items()):
+        unknown = sorted(t for t in tools if t not in owners)
+        if unknown:
+            errors.append(f"{agent}: toolNames not registered by any MCP server: {unknown}")
+        # idp-assistant has its own entity in backstage/catalog/services/idp-assistant/.
+        if agent == "idp-assistant":
+            continue
+        if agent not in entities:
+            errors.append(f"{agent}: no ai-agent entity in {AGENT_ENTITIES.relative_to(REPO)}")
+            continue
+        want = {srv for t in tools if t in owners for srv in owners[t]}
+        if entities[agent] != want:
+            errors.append(
+                f"{agent}: dependsOn MCP servers {sorted(entities[agent])} "
+                f"but its toolNames use {sorted(want)}"
+            )
+    return errors
+
+
 def main() -> int:
     owners = collect()
     if not owners:
@@ -74,6 +128,18 @@ def main() -> int:
             "\nRename the tool, or change prefixMode in "
             "kubernetes/ml-platform/ai-gateway.yaml and migrate the toolNames "
             "allowlists and systemMessage text in kubernetes/kagent/.",
+            file=sys.stderr,
+        )
+        return 1
+
+    agent_errors = check_agents(owners)
+    if agent_errors:
+        print("Agent tool lists and catalog entities disagree:\n", file=sys.stderr)
+        for err in agent_errors:
+            print(f"  ::error::{err}", file=sys.stderr)
+        print(
+            f"\nFix the tool name in kubernetes/kagent/, or update the agent's "
+            f"dependsOn in {AGENT_ENTITIES.relative_to(REPO)}.",
             file=sys.stderr,
         )
         return 1
