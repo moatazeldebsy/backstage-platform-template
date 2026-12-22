@@ -68,6 +68,29 @@ async function litellmRequest<T>(
   return { status: resp.status, body };
 }
 
+/**
+ * Revokes a LiteLLM virtual key by its token_id (the value of the
+ * backstage.io/litellm-virtual-key-id annotation). Used by
+ * idp:decommission-service: template keys don't expire, so a decommissioned
+ * service's key stays valid until something deletes it. Returns a reason
+ * string when it couldn't, or undefined on success (404 counts as success:
+ * the key is already gone).
+ */
+export async function revokeLitellmKey(tokenId: string): Promise<string | undefined> {
+  const masterKey = process.env.LITELLM_MASTER_KEY;
+  if (!masterKey) return 'LITELLM_MASTER_KEY is not set on the Backstage backend';
+  try {
+    const res = await litellmRequest(resolveLitellmBaseUrl(), masterKey, '/key/delete', {
+      method: 'POST',
+      body: JSON.stringify({ keys: [tokenId] }),
+    });
+    if (res.status === 200 || res.status === 404) return undefined;
+    return `LiteLLM /key/delete returned HTTP ${res.status}`;
+  } catch (err) {
+    return `LiteLLM unreachable: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 export function createProvisionLitellmKeyAction() {
   return createTemplateAction({
     id: 'idp:provision-litellm-key',
