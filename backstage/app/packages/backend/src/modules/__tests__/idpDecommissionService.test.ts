@@ -301,6 +301,19 @@ describe('idp:decommission-service', () => {
       expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('LiteLLM /key/info returned HTTP 404'));
     });
 
+    it('does not revoke for an entity outside component:default, even with a matching name', async () => {
+      process.env.LITELLM_MASTER_KEY = 'mk';
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+      const fetchMock = mockFetchSequence([
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'backstage.io/litellm-virtual-key-id': 'tok_abc' } } } },
+        { ok: true, status: 204 },
+      ]);
+      const { ctx } = makeCtx({ entityRef: 'component:team-x/payments-api', action: 'archive', confirmationText: 'payments-api' });
+      await action.handler(ctx);
+      expect(fetchMock).toHaveBeenCalledTimes(2); // LiteLLM never called
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('only component:default/<name> entities'));
+    });
+
     it('does not call LiteLLM for a service without a key', async () => {
       mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
       const fetchMock = mockFetchSequence([

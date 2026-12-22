@@ -393,8 +393,14 @@ export function createDecommissionServiceAction(options: {
       // reported with what to do rather than failing the run.
       if (litellmKeyId) {
         // name is the service's key_alias (idp:provision-litellm-key uses the
-        // template's name parameter for both).
-        const problem = await revokeLitellmKey(litellmKeyId, name);
+        // template's name parameter for both). Aliases are bare names, so only
+        // the entity the templates create, component:default/<name>, may claim
+        // one: an entity of another kind or namespace with the same name could
+        // otherwise carry a real service's key id and pass the alias check.
+        const ownsAlias = kind.toLowerCase() === 'component' && namespace === 'default';
+        const problem = ownsAlias
+          ? await revokeLitellmKey(litellmKeyId, name)
+          : `only component:default/<name> entities have template-minted keys, and this is ${kind}:${namespace}/${name}`;
         if (problem) {
           ctx.logger.warn(
             `Could not revoke LiteLLM key ${litellmKeyId} (${problem}). Delete it in the LiteLLM UI, or it stays valid up to its monthly budget.`,
