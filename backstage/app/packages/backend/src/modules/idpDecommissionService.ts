@@ -392,7 +392,9 @@ export function createDecommissionServiceAction(options: {
       // service is already gone from GitHub and the catalog, so a failure is
       // reported with what to do rather than failing the run.
       if (litellmKeyId) {
-        const problem = await revokeLitellmKey(litellmKeyId);
+        // name is the service's key_alias (idp:provision-litellm-key uses the
+        // template's name parameter for both).
+        const problem = await revokeLitellmKey(litellmKeyId, name);
         if (problem) {
           ctx.logger.warn(
             `Could not revoke LiteLLM key ${litellmKeyId} (${problem}). Delete it in the LiteLLM UI, or it stays valid up to its monthly budget.`,

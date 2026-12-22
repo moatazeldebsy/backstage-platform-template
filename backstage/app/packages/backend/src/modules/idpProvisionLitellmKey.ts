@@ -72,19 +72,35 @@ async function litellmRequest<T>(
  * Revokes a LiteLLM virtual key by its token_id (the value of the
  * backstage.io/litellm-virtual-key-id annotation). Used by
  * idp:decommission-service: template keys don't expire, so a decommissioned
- * service's key stays valid until something deletes it. Returns a reason
- * string when it couldn't, or undefined on success (404 counts as success:
- * the key is already gone).
+ * service's key stays valid until something deletes it.
+ *
+ * The annotation comes from the service's own catalog-info.yaml, which its
+ * repo owners control, so the key is deleted only if LiteLLM says its alias is
+ * expectedAlias (the service's name, which this action uses as key_alias).
+ * Otherwise a repo could point the annotation at another service's key and
+ * have it revoked on decommission.
+ *
+ * Returns undefined only when /key/delete answered 200, and a reason string
+ * otherwise. A 404 is reported, not treated as "already gone": it is also what
+ * a wrong LITELLM_BASE_URL looks like.
  */
-export async function revokeLitellmKey(tokenId: string): Promise<string | undefined> {
+export async function revokeLitellmKey(tokenId: string, expectedAlias: string): Promise<string | undefined> {
   const masterKey = process.env.LITELLM_MASTER_KEY;
   if (!masterKey) return 'LITELLM_MASTER_KEY is not set on the Backstage backend';
+  const baseUrl = resolveLitellmBaseUrl();
   try {
-    const res = await litellmRequest(resolveLitellmBaseUrl(), masterKey, '/key/delete', {
+    const info = await litellmRequest<{ info?: { key_alias?: string | null } }>(
+      baseUrl, masterKey, `/key/info?key=${encodeURIComponent(tokenId)}`,
+    );
+    if (info.status !== 200) return `LiteLLM /key/info returned HTTP ${info.status}`;
+    if (info.body.info?.key_alias !== expectedAlias) {
+      return `key does not belong to this service (alias ${JSON.stringify(info.body.info?.key_alias ?? null)}, expected "${expectedAlias}")`;
+    }
+    const res = await litellmRequest(baseUrl, masterKey, '/key/delete', {
       method: 'POST',
       body: JSON.stringify({ keys: [tokenId] }),
     });
-    if (res.status === 200 || res.status === 404) return undefined;
+    if (res.status === 200) return undefined;
     return `LiteLLM /key/delete returned HTTP ${res.status}`;
   } catch (err) {
     return `LiteLLM unreachable: ${err instanceof Error ? err.message : String(err)}`;
