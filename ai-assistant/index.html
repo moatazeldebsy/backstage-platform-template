@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">AI Assistant | Internal Developer Platform</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://moatazeldebsy.github.io/backstage-platform-template/ai-assistant/"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="AI Assistant | Internal Developer Platform"><meta data-rh="true" name="description" content="A chat assistant in the Backstage portal (/ai-assistant), backed by"><meta data-rh="true" property="og:description" content="A chat assistant in the Backstage portal (/ai-assistant), backed by"><link data-rh="true" rel="canonical" href="https://moatazeldebsy.github.io/backstage-platform-template/ai-assistant/"><link data-rh="true" rel="alternate" href="https://moatazeldebsy.github.io/backstage-platform-template/ai-assistant/" hreflang="en"><link data-rh="true" rel="alternate" href="https://moatazeldebsy.github.io/backstage-platform-template/ai-assistant/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"AI Assistant","item":"https://moatazeldebsy.github.io/backstage-platform-template/ai-assistant"}]}</script><link rel="stylesheet" href="/backstage-platform-template/assets/css/styles.de2f5143.css">
-<script src="/backstage-platform-template/assets/js/runtime~main.e2327d7c.js" defer="defer"></script>
+<script src="/backstage-platform-template/assets/js/runtime~main.2bb27577.js" defer="defer"></script>
 <script src="/backstage-platform-template/assets/js/main.e04914f9.js" defer="defer"></script>
 </head>
 <body>
@@ -50,6 +50,12 @@ new agent.</p>
 versioned in Git. <code>scripts/sync-agent-prompts.py --push</code> mirrors them to Langfuse
 for review; <code>--check</code> and <code>--check-evals</code> fail CI when Langfuse or the DeepEval
 copy drifts from the CRD.</p>
+<p><strong>Weekly eval.</strong> The <code>llm-eval-weekly</code> CronWorkflow (<code>kubernetes/argo-workflows/workflowtemplates/</code>)
+runs <code>test-suites/test-deepeval</code> every Monday at 06:00 UTC through the
+<code>llm-eval-pipeline</code> WorkflowTemplate, so quality drift shows up even when no PR
+touches a prompt. The pass rate goes to MLflow&#x27;s <code>llm-evals</code> experiment, and a
+run under 80% shows as Failed in the Argo Workflows UI. Run it now with
+<code>argo submit -n ml-platform --from cronwf/llm-eval-weekly</code>.</p>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="models">Models<a href="#models" class="hash-link" aria-label="Direct link to Models" title="Direct link to Models" translate="no">​</a></h2>
 <table><thead><tr><th>ModelConfig</th><th>Model</th><th>Notes</th></tr></thead><tbody><tr><td><code>claude-anthropic</code></td><td>Claude Haiku</td><td>Fast, cheap</td></tr><tr><td><code>claude-sonnet</code></td><td>Claude Sonnet</td><td>Default for most agents</td></tr><tr><td><code>claude-opus</code></td><td>Claude Opus</td><td>Available for new agents</td></tr><tr><td><code>openai-prod</code></td><td>GPT-4o</td><td>Set <code>OPENAI_API_KEY</code></td></tr><tr><td><code>ollama-local</code></td><td><code>qwen2.5:1.5b</code></td><td>Only with <code>--ollama</code></td></tr></tbody></table>
 <p>Every ModelConfig points at the AI Gateway, which forwards model calls to
@@ -60,7 +66,9 @@ tools still work but model calls fail.</p>
 <p>The gateway forwards the <strong>caller&#x27;s own LiteLLM key</strong>, and LiteLLM checks it: no
 key or a bad key gets 401, an over-budget key 429. The built-in agents share one
 platform key, which <code>bootstrap-ai.sh</code> mints into the <code>kagent-litellm</code> Secret
-(alias <code>kagent-platform-agents</code>, optional cap <code>KAGENT_AGENTS_BUDGET_USD</code>). See
+(alias <code>kagent-platform-agents</code>, optional cap <code>KAGENT_AGENTS_BUDGET_USD</code>). The
+weekly eval&#x27;s judge has its own key in the <code>llm-eval-litellm</code> Secret (alias
+<code>llm-eval-weekly</code>, <code>LLM_EVAL_BUDGET_USD</code> a month, default $5). See
 <a class="" href="/backstage-platform-template/design/adr-0007-ai-gateway/">ADR-0007</a>, <a class="" href="/backstage-platform-template/design/adr-0008-litellm-multiprovider-gateway/">ADR-0008</a>
 and <a class="" href="/backstage-platform-template/design/adr-0010-ai-gateway-caller-identity/">ADR-0010</a>.</p>
 <h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="model-spend-per-service">Model spend per service<a href="#model-spend-per-service" class="hash-link" aria-label="Direct link to Model spend per service" title="Direct link to Model spend per service" translate="no">​</a></h3>
