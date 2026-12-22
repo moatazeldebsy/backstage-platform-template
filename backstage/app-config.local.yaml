@@ -386,7 +386,10 @@ proxy:
     # Approvals page shows a connection error, same as other opt-in proxies here.
     /approval-service:
       target: http://approval-service.idp.local
-      # GET only — decisions go through /api/idp-approvals (idpApprovalDecision.ts).
+      # The backend's /api/idp-approvals route (idpApprovalDecision.ts) reads its
+      # target from here and adds the token approval-service requires. Calls
+      # made straight through this proxy carry no token, so approval-service
+      # refuses them (401).
       allowedMethods: ['GET']
       changeOrigin: true
       pathRewrite:

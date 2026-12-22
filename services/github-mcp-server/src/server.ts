@@ -16,6 +16,13 @@ const HTTP_TIMEOUT_MS = parseInt(process.env.HTTP_TIMEOUT_MS ?? '8000', 10);
 // empty fallback keeps a deployment without approval-service working, and
 // requireApproval() audits every call that takes it (docs/agent-approvals.md).
 const APPROVAL_SERVICE_URL = process.env.APPROVAL_SERVICE_URL ?? '';
+
+// Bearer token approval-service requires on approval and consent calls
+// (SERVICE_TOKEN in the approval-service-auth Secret, made by bootstrap-ai.sh --adp).
+const APPROVAL_SERVICE_TOKEN = process.env.APPROVAL_SERVICE_TOKEN ?? '';
+function approvalHeaders(): Record<string, string> {
+  return APPROVAL_SERVICE_TOKEN ? { Authorization: `Bearer ${APPROVAL_SERVICE_TOKEN}` } : {};
+}
 export const SERVER_NAME = 'github-mcp-server';
 
 export const toolCalls = new Counter({
@@ -52,7 +59,7 @@ async function requireApproval(action: string, target: string, approvalId: strin
   const timer = setTimeout(() => ctrl.abort(), HTTP_TIMEOUT_MS);
   let res;
   try {
-    res = await fetch(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}`, { signal: ctrl.signal });
+    res = await fetch(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}`, { headers: approvalHeaders(), signal: ctrl.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -72,7 +79,7 @@ async function requireApproval(action: string, target: string, approvalId: strin
   let consumeRes;
   try {
     consumeRes = await fetch(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}/consume`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...approvalHeaders() },
       body: JSON.stringify({ action, target, consumed_by: consumer }), signal: consumeCtrl.signal,
     });
   } finally {
@@ -97,7 +104,7 @@ async function requireConsent(userRef: string, agentId: string, action: string, 
   let res;
   try {
     const qs = new URLSearchParams({ user_ref: userRef, agent: agentId, scope: action });
-    res = await fetch(`${APPROVAL_SERVICE_URL}/consent/check?${qs.toString()}`, { signal: ctrl.signal });
+    res = await fetch(`${APPROVAL_SERVICE_URL}/consent/check?${qs.toString()}`, { headers: approvalHeaders(), signal: ctrl.signal });
   } finally {
     clearTimeout(timer);
   }

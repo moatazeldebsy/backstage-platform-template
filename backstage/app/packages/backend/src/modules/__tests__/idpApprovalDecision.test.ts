@@ -127,6 +127,52 @@ describe('createApprovalDecisionRouter', () => {
   });
 });
 
+describe('approval list route', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  const ok = () => jest.fn().mockResolvedValue(
+    new Response('{"total":0,"approvals":[]}', { status: 200, headers: { 'content-type': 'application/json' } }),
+  );
+
+  it('lists through approval-service with the token and the status filter', async () => {
+    const upstream = ok();
+    const srv = await setup(upstream);
+    try {
+      const res = await fetch(`${srv.url}/approvals?status=pending`, { headers: { [TEST_USER_HEADER]: 'user:default/alice' } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ total: 0, approvals: [] });
+      const [target, init] = upstream.mock.calls[0];
+      expect(target).toBe('http://approval.test/approvals?status=pending');
+      expect(init.headers.Authorization).toBe('Bearer decider-secret');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('drops a status filter that is not a plain word', async () => {
+    const upstream = ok();
+    const srv = await setup(upstream);
+    try {
+      await fetch(`${srv.url}/approvals?status=x%26y`, { headers: { [TEST_USER_HEADER]: 'user:default/alice' } });
+      expect(upstream.mock.calls[0][0]).toBe('http://approval.test/approvals');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('refuses an unauthenticated caller without contacting approval-service', async () => {
+    const upstream = ok();
+    const srv = await setup(upstream);
+    try {
+      const res = await fetch(`${srv.url}/approvals`);
+      expect(res.status).toBe(401);
+      expect(upstream).not.toHaveBeenCalled();
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
 describe('resolveApprovalServiceUrl', () => {
   const saved = process.env.APPROVAL_SERVICE_URL;
   afterEach(() => {
@@ -196,6 +242,7 @@ describe('consent routes', () => {
       });
       expect(res.status).toBe(200);
       expect(upstream.mock.calls[0][0]).toBe('http://approval.test/consent?user_ref=user%3Adefault%2Falice');
+      expect(upstream.mock.calls[0][1].headers.Authorization).toBe('Bearer decider-secret');
     } finally {
       await srv.close();
     }

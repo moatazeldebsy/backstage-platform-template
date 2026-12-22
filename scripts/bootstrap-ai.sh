@@ -2752,12 +2752,29 @@ else
         _dt="$(openssl rand -hex 32 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(32))')"
         _dt_new=true
       fi
+      # Service token: approval-service requires it on every other approval,
+      # policy and consent endpoint. The MCP servers in services-dev read it from
+      # this Secret (APPROVAL_SERVICE_TOKEN in their helm-values-*.yaml).
+      _st="$(kubectl get secret approval-service-auth -n services-dev -o jsonpath='{.data.SERVICE_TOKEN}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+      _st_new=false
+      if [[ -z "$_st" ]]; then
+        _st="$(openssl rand -hex 32 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(32))')"
+        _st_new=true
+      fi
       kubectl create secret generic approval-service-auth -n services-dev \
-        --from-literal=DECIDER_TOKEN="$_dt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+        --from-literal=DECIDER_TOKEN="$_dt" --from-literal=SERVICE_TOKEN="$_st" \
+        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
       check "Secret approval-service-auth ready"
       # Env from a Secret is read at pod start, so a running pod needs a restart.
-      if $_dt_new && kubectl get deployment approval-service -n services-dev >/dev/null 2>&1; then
+      if { $_dt_new || $_st_new; } && kubectl get deployment approval-service -n services-dev >/dev/null 2>&1; then
         kubectl rollout restart deployment/approval-service -n services-dev >/dev/null
+      fi
+      if $_st_new; then
+        for _ast_dep in idp-mcp-server argocd-mcp-server github-mcp-server; do
+          if kubectl get deployment "$_ast_dep" -n services-dev >/dev/null 2>&1; then
+            kubectl rollout restart "deployment/${_ast_dep}" -n services-dev >/dev/null
+          fi
+        done
       fi
 
       if [[ "$DEPLOY_MODE" == "aws" ]]; then

@@ -66,6 +66,15 @@ env:
         name: approval-service-auth
         key: DECIDER_TOKEN
         optional: true
+  # Bearer token required on every other approval, policy and consent endpoint.
+  # Same Secret; the MCP servers in services-dev read it. Without it (and
+  # without DECIDER_TOKEN) those endpoints fail closed (503).
+  - name: SERVICE_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: approval-service-auth
+        key: SERVICE_TOKEN
+        optional: true
   # Reuses Backstage's own RDS Postgres instance — credentials are copied
   # from the backstage-secrets secret (namespace: backstage) into
   # approval-service-db (namespace: services-dev) by bootstrap-ai.sh --adp, since

@@ -105,6 +105,22 @@ describe('scaffold_service approval gate', () => {
     expect(calledUrls().some(u => u.includes('/api/scaffolder/'))).toBe(false);
   });
 
+  it('sends the approval-service token on policy check and approval create', async () => {
+    process.env.APPROVAL_SERVICE_TOKEN = 'svc-token';
+    const mod = await load();
+    routeFetch({
+      'POST /policy/check': () => makeResponse({ requires_approval: true, reason: 'r' }),
+      'GET /api/catalog/entities/by-name/Template/default/s3-bucket-crossplane': () => makeResponse({ metadata: {} }),
+      'POST /approvals': () => makeResponse({ id: 'appr-9', status: 'pending' }, 201),
+    });
+    await callScaffold(mod, { template_ref: TEMPLATE, values: VALUES });
+    const approvalCalls = fetchMock().mock.calls.filter(c => (c[0] as string).startsWith(APPROVALS));
+    expect(approvalCalls).toHaveLength(2);
+    for (const [, init] of approvalCalls) {
+      expect((init as { headers: Record<string, string> }).headers.Authorization).toBe('Bearer svc-token');
+    }
+  });
+
   it('records "unknown" cost when the template has no estimate annotation', async () => {
     const mod = await load();
     routeFetch({

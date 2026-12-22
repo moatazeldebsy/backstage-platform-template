@@ -1204,9 +1204,9 @@ const aiAssistantPage = PageBlueprint.make({
 
 // ── Agent Approvals page (ADP Phase 4 HiTL gate) ──────────────────────────────
 // Lists pending/decided approvals from approval-service and lets a human
-// approve or deny them. See docs/agentic-platform.md Phase 4. Proxied via
-// /api/proxy/approval-service (app-config.local.yaml / app-config.aws.yaml) —
-// shows a connection error if approval-service hasn't been deployed
+// approve or deny them. See docs/agentic-platform.md Phase 4. Goes through the
+// backend's /api/idp-approvals route (idpApprovalDecision.ts), which holds the
+// approval-service token — shows a connection error if approval-service hasn't been deployed
 // (`bootstrap-ai.sh --adp`), same pattern as other opt-in proxied pages here.
 
 interface Approval {
@@ -1384,14 +1384,15 @@ function ApprovalsPage() {
   const [filter, setFilter] = useState<'pending' | 'all'>('pending');
 
   const base = configApi.getString('backend.baseUrl');
-  const proxyBase = `${base}/api/proxy/approval-service`;
 
   const loadApprovals = async () => {
     setLoading(true);
     setError(null);
     try {
       const qs = filter === 'pending' ? '?status=pending' : '';
-      const resp = await fetchApi.fetch(`${proxyBase}/approvals${qs}`);
+      // Through the backend's idp-approvals route: approval-service requires a
+      // token on reads, which the generic proxy doesn't carry.
+      const resp = await fetchApi.fetch(`${base}/api/idp-approvals/approvals${qs}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status} — is approval-service deployed? (bootstrap-ai.sh --adp)`);
       const data = await resp.json() as { approvals: Approval[] };
       setApprovals(data.approvals);

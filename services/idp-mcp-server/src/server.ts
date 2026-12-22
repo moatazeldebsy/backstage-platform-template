@@ -19,6 +19,12 @@ export const HTTP_TIMEOUT_MS        = parseInt(process.env.HTTP_TIMEOUT_MS ?? '8
 // ADP Phase 4 — HiTL approval gate (docs/agentic-platform.md). Unset by default;
 // check_policy/request_approval/get_approval_status degrade to no-ops until deployed.
 export const APPROVAL_SERVICE_URL   = process.env.APPROVAL_SERVICE_URL   ?? '';
+// Bearer token approval-service requires on approval, policy and consent calls
+// (SERVICE_TOKEN in the approval-service-auth Secret, made by bootstrap-ai.sh --adp).
+const APPROVAL_SERVICE_TOKEN = process.env.APPROVAL_SERVICE_TOKEN ?? '';
+function approvalHeaders(): Record<string, string> {
+  return APPROVAL_SERVICE_TOKEN ? { Authorization: `Bearer ${APPROVAL_SERVICE_TOKEN}` } : {};
+}
 
 // ── Module-scoped caches (survive across per-request McpServer instances) ─
 
@@ -95,7 +101,7 @@ export async function fetchPrometheus(query: string) {
 export async function checkConsent(userRef: string, agent: string, scope: string): Promise<{ granted: boolean }> {
   if (!APPROVAL_SERVICE_URL || !userRef) return { granted: true };
   const qs = new URLSearchParams({ user_ref: userRef, agent, scope });
-  const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/consent/check?${qs.toString()}`);
+  const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/consent/check?${qs.toString()}`, { headers: approvalHeaders() });
   if (!res.ok) throw new Error(`approval-service error ${res.status}: ${await res.text()}`);
   return res.json() as Promise<{ granted: boolean }>;
 }
@@ -175,7 +181,7 @@ export async function gateScaffold(opts: {
   const hash = valuesSha256(values);
 
   if (approvalId) {
-    const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}`);
+    const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}`, { headers: approvalHeaders() });
     if (!res.ok) throw new Error(`Could not verify approval ${approvalId}: HTTP ${res.status}`);
     const approval = await res.json() as { status: string; action: string; target: string; context?: { values?: Record<string, unknown> }; consumed_at?: string | null };
     const used = `it has already been used (approvals are single-use: call ${action} again without approval_id to request a new one)`;
@@ -190,7 +196,7 @@ export async function gateScaffold(opts: {
       // one scaffold. approval-service does this in one conditional UPDATE, so
       // a concurrent replay gets 409 here.
       const consumeRes = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approvalId)}/consume`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...approvalHeaders() },
         body: JSON.stringify({ action, target, consumed_by: agentId }),
       });
       if (consumeRes.status === 409) problem = used;
@@ -206,7 +212,7 @@ export async function gateScaffold(opts: {
   }
 
   const policyRes = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/policy/check`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, target }),
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...approvalHeaders() }, body: JSON.stringify({ action, target }),
   });
   if (!policyRes.ok) throw new Error(`approval-service error ${policyRes.status}: ${await policyRes.text()}`);
   const policy = await policyRes.json() as { requires_approval: boolean; reason: string };
@@ -219,7 +225,7 @@ export async function gateScaffold(opts: {
     reason: reason ?? '', policy_reason: policy.reason,
   };
   const createRes = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...approvalHeaders() },
     body: JSON.stringify({ action, agent: agentId, target, context, requested_by_user: userRef || undefined }),
   });
   if (!createRes.ok) throw new Error(`approval-service error ${createRes.status}: ${await createRes.text()}`);
@@ -689,7 +695,7 @@ export function createServer(agentId = 'unknown', userRef = '') {
         }
         const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/policy/check`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...approvalHeaders() },
           body: JSON.stringify({ action, target }),
         });
         if (!res.ok) throw new Error(`approval-service error ${res.status}: ${await res.text()}`);
@@ -723,7 +729,7 @@ export function createServer(agentId = 'unknown', userRef = '') {
         }
         const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...approvalHeaders() },
           body: JSON.stringify({ action, agent: agentId, target, context: context ?? {}, requested_by_user: userRef || undefined }),
         });
         if (!res.ok) throw new Error(`approval-service error ${res.status}: ${await res.text()}`);
@@ -747,7 +753,7 @@ export function createServer(agentId = 'unknown', userRef = '') {
         if (!APPROVAL_SERVICE_URL) {
           return { content: [{ type: 'text' as const, text: JSON.stringify({ error: 'Approval service not deployed — Phase 4 not enabled.' }) }] };
         }
-        const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approval_id)}`);
+        const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals/${encodeURIComponent(approval_id)}`, { headers: approvalHeaders() });
         if (!res.ok) throw new Error(`approval-service error ${res.status}: ${await res.text()}`);
         return { content: [{ type: 'text' as const, text: await res.text() }] };
       } catch (err) { outcome = 'error'; throw err; }

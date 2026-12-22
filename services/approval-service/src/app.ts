@@ -33,21 +33,30 @@ export function isSchemaReady(): boolean {
   return schemaReady;
 }
 
+function bearer(header: string | undefined): Buffer {
+  const h = header ?? '';
+  return Buffer.from(h.startsWith('Bearer ') ? h.slice(7) : '');
+}
+
+function matches(given: Buffer, token: string): boolean {
+  if (!token) return false;
+  const expected = Buffer.from(token);
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
 // Bearer-token check for the endpoints that record a human decision or a user's
 // consent. Only the Backstage backend holds DECIDER_TOKEN (idpApprovalDecision.ts
 // sends it with the verified decider), so nothing else that can reach this
 // service can approve under a made-up name or grant consent for another user.
 // Fails closed: with no token configured these endpoints return 503.
 function requireDecider(token: string): RequestHandler {
-  const expected = Buffer.from(token);
   return (req, res, next) => {
     if (!token) {
       res.status(503).json({ error: 'decisions are disabled: DECIDER_TOKEN is not configured on approval-service' });
       return;
     }
-    const header = req.get('authorization') ?? '';
-    const given = Buffer.from(header.startsWith('Bearer ') ? header.slice(7) : '');
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    const given = bearer(req.get('authorization'));
+    if (!matches(given, token)) {
       auditLog({ event: 'decider_auth_refused', path: req.path, has_token: given.length > 0 });
       res.status(401).json({ error: 'a valid decider token is required' });
       return;
@@ -56,10 +65,35 @@ function requireDecider(token: string): RequestHandler {
   };
 }
 
-export function createApp(opts: { deciderToken?: string } = {}): Express {
+// Bearer-token check for everything else that reads or writes approvals and
+// consent: creating, listing, reading and consuming approvals, policy checks and
+// consent checks. The MCP servers hold SERVICE_TOKEN; Backstage, which already
+// holds DECIDER_TOKEN, may use that instead. Without this any pod that can reach
+// the service could create approval requests, read every pending request with
+// its parameters, or burn another agent's approval. Fails closed like the
+// decider check: with neither token configured these endpoints return 503.
+function requireCaller(serviceToken: string, deciderToken: string): RequestHandler {
+  return (req, res, next) => {
+    if (!serviceToken && !deciderToken) {
+      res.status(503).json({ error: 'approval-service is not configured: SERVICE_TOKEN is not set' });
+      return;
+    }
+    const given = bearer(req.get('authorization'));
+    if (!matches(given, serviceToken) && !matches(given, deciderToken)) {
+      auditLog({ event: 'caller_auth_refused', method: req.method, path: req.path, has_token: given.length > 0 });
+      res.status(401).json({ error: 'a valid service token is required' });
+      return;
+    }
+    next();
+  };
+}
+
+export function createApp(opts: { deciderToken?: string; serviceToken?: string } = {}): Express {
   const app = express();
   app.use(express.json());
-  const decider = requireDecider(opts.deciderToken ?? process.env.DECIDER_TOKEN ?? '');
+  const deciderToken = opts.deciderToken ?? process.env.DECIDER_TOKEN ?? '';
+  const decider = requireDecider(deciderToken);
+  const caller = requireCaller(opts.serviceToken ?? process.env.SERVICE_TOKEN ?? '', deciderToken);
 
   // Liveness: the process is up and serving. Deliberately independent of the
   // database — a dependency being down is not a reason for the kubelet to kill
@@ -82,7 +116,7 @@ export function createApp(opts: { deciderToken?: string } = {}): Express {
   });
 
   // POST /policy/check { action, target } -> whether this action requires human approval
-  app.post('/policy/check', (req, res) => {
+  app.post('/policy/check', caller, (req, res) => {
     const { action, target } = req.body as { action?: string; target?: string };
     if (!action || !target) {
       res.status(400).json({ error: 'action and target are required' });
@@ -98,7 +132,7 @@ export function createApp(opts: { deciderToken?: string } = {}): Express {
   // agent is acting for, when the caller is on the identity-verified path
   // (backstage/app/packages/backend/src/modules/idpAiIdentityProxy.ts). It is
   // optional so callers not yet upgraded keep working — see docs/agent-approvals.md.
-  app.post('/approvals', async (req, res) => {
+  app.post('/approvals', caller, async (req, res) => {
     const { action, agent, target, context, requested_by_user } = req.body as { action?: string; agent?: string; target?: string; context?: Record<string, unknown>; requested_by_user?: string };
     if (!action || !agent || !target) {
       res.status(400).json({ error: 'action, agent, and target are required' });
@@ -118,14 +152,14 @@ export function createApp(opts: { deciderToken?: string } = {}): Express {
   });
 
   // GET /approvals?status=pending -> list approvals (for the Backstage approval UI)
-  app.get('/approvals', async (req, res) => {
+  app.get('/approvals', caller, async (req, res) => {
     const status = req.query.status as string | undefined;
     const approvals = await listApprovals(status);
     res.json({ total: approvals.length, approvals });
   });
 
   // GET /approvals/:id -> a single approval's current status
-  app.get('/approvals/:id', async (req, res) => {
+  app.get('/approvals/:id', caller, async (req, res) => {
     const approval = await getApproval(req.params.id);
     if (!approval) {
       res.status(404).json({ error: 'approval not found' });
@@ -170,7 +204,7 @@ export function createApp(opts: { deciderToken?: string } = {}): Express {
   // authorises one action, not every identical repeat. Unauthenticated like
   // POST /approvals: the worst a caller can do is burn an approval, which never
   // grants anything.
-  app.post('/approvals/:id/consume', async (req, res) => {
+  app.post('/approvals/:id/consume', caller, async (req, res) => {
     const { action, target, consumed_by } = req.body as { action?: string; target?: string; consumed_by?: string };
     if (!action || !target || !consumed_by) {
       res.status(400).json({ error: 'action, target, and consumed_by are required' });
@@ -229,7 +263,7 @@ export function createApp(opts: { deciderToken?: string } = {}): Express {
   });
 
   // GET /consent/check?user_ref=&agent=&scope= -> { granted, expires_at? }
-  app.get('/consent/check', async (req, res) => {
+  app.get('/consent/check', caller, async (req, res) => {
     const { user_ref, agent, scope } = req.query as { user_ref?: string; agent?: string; scope?: string };
     if (!user_ref || !agent || !scope) {
       res.status(400).json({ error: 'user_ref, agent, and scope query params are required' });
@@ -245,7 +279,7 @@ export function createApp(opts: { deciderToken?: string } = {}): Express {
   });
 
   // GET /consent?user_ref= -> list a user's own grants (for a future "my agent grants" UI)
-  app.get('/consent', async (req, res) => {
+  app.get('/consent', caller, async (req, res) => {
     const userRef = req.query.user_ref as string | undefined;
     if (!userRef) {
       res.status(400).json({ error: 'user_ref query param is required' });
