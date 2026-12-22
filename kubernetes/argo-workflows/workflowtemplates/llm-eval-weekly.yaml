@@ -1,0 +1,36 @@
+# Weekly run of the platform's own LLM eval suite (test-suites/test-deepeval)
+# through llm-eval-pipeline, so a drop in agent answer quality shows up even
+# when no PR touches a prompt: a model update behind LiteLLM, a changed tool
+# output, a drifting judge. PR-time evals stay in .github/workflows/eval.yml.
+#
+# A failed run (pass rate under min-pass-rate) shows as Failed in the Argo UI,
+# and the pass rate is logged to MLflow's llm-evals experiment either way.
+#
+# The judge calls go through the AI gateway with the llm-eval-litellm key that
+# bootstrap-ai.sh mints (LLM_EVAL_BUDGET_USD a month, default $5).
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: llm-eval-weekly
+  namespace: ml-platform
+  labels:
+    idp.platform/type: eval-pipeline
+spec:
+  schedules:
+    - "0 6 * * 1"
+  timezone: UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    workflowTemplateRef:
+      name: llm-eval-pipeline
+    arguments:
+      parameters:
+        - name: suite-repo
+          value: https://github.com/moatazeldebsy/backstage-platform-template.git
+        - name: suite-path
+          value: test-suites/test-deepeval
+        - name: min-pass-rate
+          value: "0.8"
