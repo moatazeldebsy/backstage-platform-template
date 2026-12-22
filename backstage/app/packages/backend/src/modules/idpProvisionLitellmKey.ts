@@ -68,6 +68,45 @@ async function litellmRequest<T>(
   return { status: resp.status, body };
 }
 
+/**
+ * Revokes a LiteLLM virtual key by its token_id (the value of the
+ * backstage.io/litellm-virtual-key-id annotation). Used by
+ * idp:decommission-service: template keys don't expire, so a decommissioned
+ * service's key stays valid until something deletes it.
+ *
+ * The annotation comes from the service's own catalog-info.yaml, which its
+ * repo owners control, so the key is deleted only if LiteLLM says its alias is
+ * expectedAlias (the service's name, which this action uses as key_alias).
+ * Otherwise a repo could point the annotation at another service's key and
+ * have it revoked on decommission.
+ *
+ * Returns undefined only when /key/delete answered 200, and a reason string
+ * otherwise. A 404 is reported, not treated as "already gone": it is also what
+ * a wrong LITELLM_BASE_URL looks like.
+ */
+export async function revokeLitellmKey(tokenId: string, expectedAlias: string): Promise<string | undefined> {
+  const masterKey = process.env.LITELLM_MASTER_KEY;
+  if (!masterKey) return 'LITELLM_MASTER_KEY is not set on the Backstage backend';
+  const baseUrl = resolveLitellmBaseUrl();
+  try {
+    const info = await litellmRequest<{ info?: { key_alias?: string | null } }>(
+      baseUrl, masterKey, `/key/info?key=${encodeURIComponent(tokenId)}`,
+    );
+    if (info.status !== 200) return `LiteLLM /key/info returned HTTP ${info.status}`;
+    if (info.body.info?.key_alias !== expectedAlias) {
+      return `key does not belong to this service (alias ${JSON.stringify(info.body.info?.key_alias ?? null)}, expected "${expectedAlias}")`;
+    }
+    const res = await litellmRequest(baseUrl, masterKey, '/key/delete', {
+      method: 'POST',
+      body: JSON.stringify({ keys: [tokenId] }),
+    });
+    if (res.status === 200) return undefined;
+    return `LiteLLM /key/delete returned HTTP ${res.status}`;
+  } catch (err) {
+    return `LiteLLM unreachable: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 export function createProvisionLitellmKeyAction() {
   return createTemplateAction({
     id: 'idp:provision-litellm-key',
@@ -77,7 +116,7 @@ export function createProvisionLitellmKeyAction() {
       input: {
         serviceName: z => z.string().describe('Name of the owning service — becomes the LiteLLM key_alias (must be unique)'),
         budgetUsd: z => z.number().optional().describe('Monthly spend budget in USD (default: 50)'),
-        durationDays: z => z.number().optional().describe('Key validity in days (default: 30)'),
+        durationDays: z => z.number().optional().describe('Key validity in days (default: no expiry)'),
         awsRegion: z => z.string().optional().describe('AWS region for Secrets Manager (default: us-east-1)'),
       },
       output: {
@@ -91,7 +130,7 @@ export function createProvisionLitellmKeyAction() {
     async handler(ctx) {
       const { serviceName, awsRegion = 'us-east-1' } = ctx.input;
       const budgetUsd = (ctx.input.budgetUsd as number | undefined) ?? 50;
-      const durationDays = (ctx.input.durationDays as number | undefined) ?? 30;
+      const durationDays = ctx.input.durationDays as number | undefined;
 
       // Defense in depth: the ai-agent-kagent template's own JSON Schema
       // already constrains this (pattern: '^[a-z][a-z0-9-]{2,30}$'), but that
@@ -120,14 +159,17 @@ export function createProvisionLitellmKeyAction() {
 
       // budget_duration resets spend every 30 days, so max_budget is the monthly
       // budget the template promises; without it the budget is one-off.
-      // `duration` is separate: how long the key itself is valid.
+      // `duration` is separate: how long the key itself is valid. It is omitted
+      // unless asked for, so the key doesn't expire: nothing rotates these
+      // keys, and an expired one turns every model call of the service into a
+      // 401 that only a re-scaffold fixes.
       const generated = await litellmRequest<LitellmKeyGenerateResponse>(baseUrl, masterKey, '/key/generate', {
         method: 'POST',
         body: JSON.stringify({
           key_alias: keyAlias,
           max_budget: budgetUsd,
           budget_duration: '30d',
-          duration: `${durationDays}d`,
+          ...(durationDays ? { duration: `${durationDays}d` } : {}),
         }),
       });
 

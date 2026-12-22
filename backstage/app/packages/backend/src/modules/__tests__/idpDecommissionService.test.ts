@@ -236,6 +236,96 @@ describe('idp:decommission-service', () => {
     expect(outputs.summary).toContain('deleted');
   });
 
+  describe('LiteLLM key revocation', () => {
+    const saved = { ...process.env };
+    afterEach(() => { process.env = { ...saved }; });
+
+    it('revokes the key named by the litellm-virtual-key-id annotation', async () => {
+      process.env.LITELLM_MASTER_KEY = 'mk';
+      process.env.LITELLM_BASE_URL = 'http://litellm.test';
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+      const fetchMock = mockFetchSequence([
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'backstage.io/litellm-virtual-key-id': 'tok_abc' } } } },
+        { ok: true, status: 204 }, // unregister
+        { ok: true, status: 200, json: { info: { key_alias: 'payments-api' } } }, // /key/info
+        { ok: true, status: 200, json: { deleted_keys: ['tok_abc'] } }, // /key/delete
+      ]);
+      const { ctx } = makeCtx({ entityRef: 'component:default/payments-api', action: 'archive', confirmationText: 'payments-api' });
+      await action.handler(ctx);
+      expect(fetchMock.mock.calls[2][0]).toBe('http://litellm.test/key/info?key=tok_abc');
+      const [url, init] = fetchMock.mock.calls[3];
+      expect(url).toBe('http://litellm.test/key/delete');
+      expect(JSON.parse(init.body)).toEqual({ keys: ['tok_abc'] });
+      expect(init.headers.Authorization).toBe('Bearer mk');
+      expect(ctx.logger.info).toHaveBeenCalledWith('Revoked LiteLLM key tok_abc');
+    });
+
+    it('warns but does not fail when the key cannot be revoked', async () => {
+      process.env.LITELLM_MASTER_KEY = 'mk';
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+      mockFetchSequence([
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'backstage.io/litellm-virtual-key-id': 'tok_abc' } } } },
+        { ok: true, status: 204 },
+        { ok: true, status: 200, json: { info: { key_alias: 'payments-api' } } },
+        { ok: false, status: 500, json: {} },
+      ]);
+      const { ctx } = makeCtx({ entityRef: 'component:default/payments-api', action: 'archive', confirmationText: 'payments-api' });
+      await expect(action.handler(ctx)).resolves.toBeUndefined();
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not revoke LiteLLM key tok_abc (LiteLLM /key/delete returned HTTP 500)'));
+    });
+
+    it("refuses to revoke a key whose alias is another service's", async () => {
+      process.env.LITELLM_MASTER_KEY = 'mk';
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+      const fetchMock = mockFetchSequence([
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'backstage.io/litellm-virtual-key-id': 'tok_other' } } } },
+        { ok: true, status: 204 },
+        { ok: true, status: 200, json: { info: { key_alias: 'checkout' } } },
+      ]);
+      const { ctx } = makeCtx({ entityRef: 'component:default/payments-api', action: 'archive', confirmationText: 'payments-api' });
+      await action.handler(ctx);
+      expect(fetchMock).toHaveBeenCalledTimes(3); // no /key/delete
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('key does not belong to this service'));
+    });
+
+    it('reports a 404 from LiteLLM instead of treating it as revoked', async () => {
+      process.env.LITELLM_MASTER_KEY = 'mk';
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+      mockFetchSequence([
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'backstage.io/litellm-virtual-key-id': 'tok_abc' } } } },
+        { ok: true, status: 204 },
+        { ok: false, status: 404, json: {} },
+      ]);
+      const { ctx } = makeCtx({ entityRef: 'component:default/payments-api', action: 'archive', confirmationText: 'payments-api' });
+      await action.handler(ctx);
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('LiteLLM /key/info returned HTTP 404'));
+    });
+
+    it('does not revoke for an entity outside component:default, even with a matching name', async () => {
+      process.env.LITELLM_MASTER_KEY = 'mk';
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+      const fetchMock = mockFetchSequence([
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'backstage.io/litellm-virtual-key-id': 'tok_abc' } } } },
+        { ok: true, status: 204 },
+      ]);
+      const { ctx } = makeCtx({ entityRef: 'component:team-x/payments-api', action: 'archive', confirmationText: 'payments-api' });
+      await action.handler(ctx);
+      expect(fetchMock).toHaveBeenCalledTimes(2); // LiteLLM never called
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('only component:default/<name> entities'));
+    });
+
+    it('does not call LiteLLM for a service without a key', async () => {
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+      const fetchMock = mockFetchSequence([
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: {} } } },
+        { ok: true, status: 204 },
+      ]);
+      const { ctx } = makeCtx({ entityRef: 'component:default/payments-api', action: 'archive', confirmationText: 'payments-api' });
+      await action.handler(ctx);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('treats a 404 on catalog unregister as success (entity already gone)', async () => {
     mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
     const fetchMock = mockFetchSequence([
