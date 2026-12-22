@@ -551,6 +551,145 @@ _recommend_local() {
   return 0
 }
 
+# ── AWS cost preview ─────────────────────────────────────────────────────────
+# Baseline monthly cost of a profile, computed from terraform/profiles/<p>.tfvars
+# (variables.tf defaults for anything it leaves out) and scripts/aws-prices.conf.
+# Prints "label|low|high" lines and a final "TOTAL|low|high|budget", or
+# "UNKNOWN|<price key>" when a price is missing. low < high only for spot nodes.
+# Your own terraform.tfvars is not read: it holds secrets-adjacent settings and
+# the profile is what sizes the expensive parts.
+_aws_cost_items() {
+  local profile_file="${ROOT_DIR}/terraform/profiles/$1.tfvars"
+  [[ -f "$profile_file" ]] || { echo "UNKNOWN|terraform/profiles/$1.tfvars"; return 0; }
+  awk -F'|' '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    function need(k) { if (!(k in price)) { print "UNKNOWN|" k; failed = 1; exit } return price[k] }
+    function item(label, lo, hi) { printf "%s|%.0f|%.0f\n", label, lo, hi; tlo += lo; thi += hi }
+    FNR == NR {                                   # aws-prices.conf
+      if ($0 ~ /^[ \t]*(#|$)/) next
+      price[trim($1)] = trim($2) + 0; next
+    }
+    {                                             # profile tfvars: key = value
+      line = $0; sub(/#.*/, "", line)
+      if (line !~ /=/) next
+      k = trim(substr(line, 1, index(line, "=") - 1))
+      v = trim(substr(line, index(line, "=") + 1))
+      gsub(/[\[\]"]/, "", v); split(v, parts, ","); cfg[k] = trim(parts[1])
+    }
+    END {
+      if (failed) exit
+      H = 730
+      # variables.tf defaults
+      d["environment"] = "dev"; d["node_instance_types"] = "t3.large"; d["node_group_desired_size"] = 1
+      d["rds_instance_class"] = "db.t3.micro"; d["rds_multi_az"] = "false"; d["rds_allocated_storage"] = 20
+      d["enable_multi_az_nat"] = "false"; d["enable_vpc_interface_endpoints"] = "false"
+      d["enable_cost_optimizer"] = "true"; d["grafana_rds_instance_class"] = "db.t4g.micro"
+      d["budget_monthly_limit_usd"] = 100
+      for (k in d) if (!(k in cfg)) cfg[k] = d[k]
+
+      # The cost optimizer stops nodes and RDS 20:00-07:00 UTC: 13 of 24 hours on.
+      on = (cfg["enable_cost_optimizer"] == "true") ? 13 / 24 : 1
+      # node_capacity_type null => SPOT unless environment = prod (variables.tf).
+      spot = (cfg["node_capacity_type"] != "") ? (cfg["node_capacity_type"] == "SPOT") : (cfg["environment"] != "prod")
+      multi = (cfg["rds_multi_az"] == "true") ? 2 : 1
+
+      item("EKS control plane", need("eks-control-plane") * H, need("eks-control-plane") * H)
+
+      n = cfg["node_group_desired_size"] + 0; t = cfg["node_instance_types"]
+      od = n * need("ec2:" t) * H * on
+      label = sprintf("Platform nodes: %d x %s, %s%s", n, t, spot ? "spot" : "on-demand", on < 1 ? ", off overnight" : "")
+      if (spot) item(label, od * 0.30, od * 0.40); else item(label, od, od)
+
+      nat = (cfg["enable_multi_az_nat"] == "true") ? 3 : 1
+      item(sprintf("NAT gateway%s: %d", nat > 1 ? "s (one per AZ)" : "", nat), nat * need("nat-gateway") * H, nat * need("nat-gateway") * H)
+      item("Load balancer: 1 public ALB", need("alb") * H, need("alb") * H)
+      if (cfg["enable_vpc_interface_endpoints"] == "true")
+        item("VPC interface endpoints: 5 x 3 AZs", 15 * need("vpc-endpoint-per-az") * H, 15 * need("vpc-endpoint-per-az") * H)
+
+      c = cfg["rds_instance_class"]; gb = cfg["rds_allocated_storage"] + 0
+      r = need("rds:" c) * H * multi * on + gb * need("rds-gp3") * multi
+      item(sprintf("RDS Backstage: %s%s, %d GB", c, multi > 1 ? " Multi-AZ" : "", gb), r, r)
+      g = cfg["grafana_rds_instance_class"]
+      r = need("rds:" g) * H * multi * on + 20 * need("rds-gp3") * multi
+      item(sprintf("RDS Grafana: %s%s", g, multi > 1 ? " Multi-AZ" : ""), r, r)
+
+      printf "TOTAL|%.0f|%.0f|%s\n", tlo, thi, cfg["budget_monthly_limit_usd"]
+    }
+  ' "${ROOT_DIR}/scripts/aws-prices.conf" "$profile_file"
+}
+
+_usd() { if [[ "$1" == "$2" ]]; then printf '$%s' "$1"; else printf '$%s-%s' "$1" "$2"; fi; }
+
+COST_ITEMS=(); COST_LOW=""; COST_HIGH=""; COST_BUDGET=""; COST_UNKNOWN=""; COST_COMPARE=()
+_cost_preview() {
+  local profile="$1" line label lo hi extra p
+  COST_ITEMS=(); COST_UNKNOWN=""; COST_COMPARE=()
+  while IFS='|' read -r label lo hi extra; do
+    case "$label" in
+      UNKNOWN) COST_UNKNOWN="$lo" ;;
+      TOTAL)   COST_LOW="$lo"; COST_HIGH="$hi"; COST_BUDGET="$extra" ;;
+      *)       COST_ITEMS+=("${label}|${lo}|${hi}") ;;
+    esac
+  done < <(_aws_cost_items "$profile")
+  for p in small medium large; do
+    line="$(_aws_cost_items "$p" | grep '^TOTAL|' || true)"
+    [[ -n "$line" ]] || continue
+    IFS='|' read -r _ lo hi _ <<< "$line"
+    COST_COMPARE+=("${p}|${lo}|${hi}")
+  done
+}
+
+# JSON for the recommend output: null for local, or the AWS preview.
+_cost_json() {
+  if [[ "$REC_TARGET" != "aws" ]]; then printf 'null'; return 0; fi
+  if [[ -n "$COST_UNKNOWN" ]]; then printf '{"unavailable":%s}' "$(_json_str "missing price: ${COST_UNKNOWN}")"; return 0; fi
+  local i label lo hi first=true
+  printf '{"profile":%s,"region_priced":"us-east-1","monthly_usd_low":%s,"monthly_usd_high":%s,"budget_alert_usd":%s,"items":[' \
+    "$(_json_str "$REC_PROFILE")" "$COST_LOW" "$COST_HIGH" "${COST_BUDGET:-null}"
+  for i in "${COST_ITEMS[@]}"; do
+    IFS='|' read -r label lo hi <<< "$i"
+    $first || printf ','; first=false
+    printf '{"name":%s,"low":%s,"high":%s}' "$(_json_str "$label")" "$lo" "$hi"
+  done
+  printf '],"compare":{'
+  first=true
+  for i in "${COST_COMPARE[@]}"; do
+    IFS='|' read -r label lo hi <<< "$i"
+    $first || printf ','; first=false
+    printf '%s:{"low":%s,"high":%s}' "$(_json_str "$label")" "$lo" "$hi"
+  done
+  printf '}}'
+}
+
+_print_cost_preview() {
+  local profile="$1" i label lo hi
+  echo ""
+  if [[ -n "$COST_UNKNOWN" ]]; then
+    echo -e "${BOLD}Cost preview:${RESET} unavailable, no price for '${COST_UNKNOWN}'. Add it to scripts/aws-prices.conf."
+    return 0
+  fi
+  echo -e "${BOLD}Estimated monthly cost, profile ${profile}${RESET} (us-east-1 list prices, approximate):"
+  for i in "${COST_ITEMS[@]}"; do
+    IFS='|' read -r label lo hi <<< "$i"
+    printf '  %-52s %s\n' "$label" "$(_usd "$lo" "$hi")"
+  done
+  printf '  %-52s %s\n' "Total (baseline)" "~$(_usd "$COST_LOW" "$COST_HIGH")"
+  local cmp="" c
+  for c in "${COST_COMPARE[@]}"; do
+    IFS='|' read -r label lo hi <<< "$c"
+    cmp="${cmp:+${cmp}, }${label} ~$(_usd "$lo" "$hi")"
+  done
+  echo "  Compare: ${cmp}"
+  if [[ "$COST_BUDGET" =~ ^[0-9]+$ ]] && (( COST_HIGH > COST_BUDGET )); then
+    echo -e "  ${YELLOW}The baseline already exceeds this profile's budget alert (\$${COST_BUDGET}/month, budget_monthly_limit_usd): expect the alert.${RESET}"
+  fi
+  [[ "$AWS_REGION" == "us-east-1" ]] || echo "  Priced at us-east-1; ${AWS_REGION} is typically 0-20% higher."
+  echo "  Not included: data transfer and NAT processing (\$0.045/GB), nodes Karpenter adds"
+  echo "  above the desired size, node EBS volumes, S3, CloudWatch logs, Secrets Manager,"
+  echo "  ECR, and the AI stack (bootstrap-ai.sh --aws adds RDS, an internal ALB and nodes)."
+  echo "  Your terraform.tfvars overrides are not applied. Check https://calculator.aws before budgeting."
+}
+
 # Profiles: terraform/profiles/*.tfvars, ADR-0009.
 _recommend_aws() {
   REC_TARGET="aws"
@@ -582,6 +721,7 @@ _recommend_aws() {
     REC_PROFILE="medium"
     REASONS+=("Production, ${teams} teams: profile medium. Per-AZ NAT and Multi-AZ RDS are what production needs (ADR-0009), even under 25 teams.")
   fi
+  _cost_preview "$REC_PROFILE"
   COMMANDS+=("./scripts/bootstrap.sh --region ${AWS_REGION} --profile ${REC_PROFILE}")
   COMMANDS+=("./scripts/bootstrap-ai.sh --aws   # optional AI/ML stack")
   return 0
@@ -605,6 +745,7 @@ _run_recommend() {
   step "Recommendation (${REC_TARGET})"
   local r c
   for r in "${REASONS[@]}"; do echo "  - $r"; done
+  [[ "$REC_TARGET" == "aws" ]] && _print_cost_preview "$REC_PROFILE"
   echo ""
   echo -e "${BOLD}Run:${RESET}"
   for c in "${COMMANDS[@]}"; do echo "  $c"; done
@@ -620,7 +761,7 @@ _run_recommend() {
       printf '],"commands":['
       first=true
       for c in "${COMMANDS[@]}"; do $first || printf ','; first=false; _json_str "$c"; done
-      printf ']}\n'
+      printf '],"cost":%s}\n' "$(_cost_json)"
     } >&3
   fi
 }

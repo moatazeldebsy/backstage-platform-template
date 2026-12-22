@@ -106,7 +106,7 @@ The tool list is `scripts/prereqs.conf`; `idp doctor` keeps the same minimum ver
 | Mode | What it does |
 |---|---|
 | `--check` (default) | Every tool the target needs, with found/minimum version and the fix command. Then the host checks: Docker, disk and ports 80/443 for `local`; credentials and VPC quota for `aws`. Exit 1 if anything required fails. |
-| `--recommend` | Sizes the install. `local`: reads Docker's CPU/memory and free disk and picks `bootstrap-local.sh` / `bootstrap-ai.sh` flags from the [measured table](local-setup.md#machine-requirements-and-what-to-do-if-you-dont-have-them). `aws`: maps `--intent eval\|prod` and `--teams N` to a sizing profile (eval → `small`, prod → `medium`, prod over 75 teams → `large`). Prints the commands and writes `.idp-install-plan.env`, which `setup.sh` uses as its defaults. |
+| `--recommend` | Sizes the install. `local`: reads Docker's CPU/memory and free disk and picks `bootstrap-local.sh` / `bootstrap-ai.sh` flags from the [measured table](local-setup.md#machine-requirements-and-what-to-do-if-you-dont-have-them). `aws`: maps `--intent eval\|prod` and `--teams N` to a sizing profile (eval → `small`, prod → `medium`, prod over 75 teams → `large`), then prints an estimated monthly cost for that profile, with small/medium/large side by side (see [AWS cost preview](#aws-cost-preview)). Prints the commands and writes `.idp-install-plan.env`, which `setup.sh` uses as its defaults. |
 | `--install` | Installs what `--check` found missing or outdated, asking per tool. macOS: Homebrew. Linux: pinned, sha256-verified downloads into `~/.local/bin` for `kubectl`, `helm`, `kind`, `go`, `node` and `terraform` (no sudo); `apt`/`dnf` for the rest, with the `sudo` command printed first. Re-runs `--check` at the end. |
 
 | Flag | Effect |
@@ -117,6 +117,26 @@ The tool list is `scripts/prereqs.conf`; `idp doctor` keeps the same minimum ver
 | `--json` | JSON on stdout, logs on stderr. Used by CI and the `platform-installer` Claude skill |
 
 `setup.sh` skips this phase when `IDP_SKIP_READINESS=1`.
+
+#### AWS cost preview {#aws-cost-preview}
+
+`--recommend --target aws` estimates the baseline monthly bill of the chosen profile.
+It reads `terraform/profiles/<profile>.tfvars`, falls back to the `variables.tf` defaults
+for anything the profile leaves out, and prices it with `scripts/aws-prices.conf`
+(us-east-1 list prices, entered by hand). It covers the EKS control plane, the platform
+node group, the NAT gateways, the public ALB, the VPC interface endpoints, and the Backstage
+and Grafana RDS instances. Spot nodes show as a range. The overnight cost optimizer
+(`enable_cost_optimizer`) is counted as 13 hours a day on.
+
+It leaves out data transfer, nodes that Karpenter adds, EBS, S3, CloudWatch, Secrets
+Manager, ECR and the AI stack, and it ignores your own `terraform.tfvars`. Treat it as
+a floor and check the [AWS Pricing Calculator](https://calculator.aws). It also warns
+when the baseline already exceeds the profile's `budget_monthly_limit_usd` alert. With
+`--json` the estimate is under `cost`.
+
+When a profile starts using an instance type that has no row in `aws-prices.conf`, the
+preview says "unavailable" instead of guessing. The CI smoke test fails in that case,
+so add the row when you change a profile.
 
 ### Helper scripts
 

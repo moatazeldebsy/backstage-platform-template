@@ -173,7 +173,8 @@ jobs:
             # jest.config.js and src/__tests__/, and every change to them ran zero
             # jobs and reported green. Observed 2026-08-13.
             echo "mcp-servers=$(match '^services/((idp|qa|github|argocd|cost|incident|security)-mcp-server|agent-event-router|approval-service)/')"
-            echo "scripts=$(match '^scripts/(.*\.sh|prereqs\.conf)$')"
+            # aws-prices.conf and terraform/profiles/ feed the prereqs.sh cost preview.
+            echo "scripts=$(match '^(scripts/(.*\.sh|prereqs\.conf|aws-prices\.conf)|terraform/profiles/.*\.tfvars)$')"
             # What templates commit to this repo, and where it lands: the
             # templates themselves, the paths their PRs write, and everything
             # the checks read (chart, policies, XRDs, the scripts).
@@ -278,7 +279,7 @@ jobs:
           python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["mode"]=="check" and d["tools"], d; print(len(d["tools"]), "tools reported")' "$RUNNER_TEMP/prereqs.json"
           ./scripts/prereqs.sh --install --yes --dry-run --target local,aws
           ./scripts/prereqs.sh --recommend --target aws --intent prod --teams 40 --dry-run --json \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["profile"]=="medium", d'
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["profile"]=="medium", d; c=d["cost"]; assert c["monthly_usd_low"] > 0, c; assert set(c["compare"]) == {"small","medium","large"}, "a profile uses an instance type missing from scripts/aws-prices.conf: %s" % c'
 
   secrets-scan:
     runs-on: ubuntu-latest
