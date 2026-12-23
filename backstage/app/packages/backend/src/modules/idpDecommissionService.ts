@@ -21,6 +21,7 @@ import {
   ScmIntegrations,
 } from '@backstage/integration';
 import { CatalogClient } from '@backstage/catalog-client';
+import { parseEntityRef } from '@backstage/catalog-model';
 import { revokeLitellmKey } from './idpProvisionLitellmKey';
 
 type CatalogLocation = { id: string; type: string; target: string };
@@ -103,44 +104,42 @@ export function createDecommissionServiceAction(options: {
       const catalogUrl = await options.discovery.getBaseUrl('catalog');
       const catalogClient = new CatalogClient({ discoveryApi: options.discovery });
 
-      // Fetch user entity to check group membership
-      const userParts = userEntityRef.split(':');
-      if (userParts.length === 2) {
-        const userNameParts = userParts[1].split('/');
-        const userNs = userNameParts.length > 1 ? userNameParts[0] : 'default';
-        const userName = userNameParts.length > 1 ? userNameParts[1] : userNameParts[0];
-
-        // Only the catalog *fetch* is guarded. The membership decision below
-        // used to sit inside this try as well, so the "you must be a member"
-        // throw was caught by its own catch, logged as a warning, and the
-        // decommission carried on — the guard rejected nobody. The success
-        // path was broken too: it referenced an undefined `userRef`, throwing
-        // a ReferenceError into the same catch.
-        let userEntity;
-        try {
-          userEntity = await catalogClient.getEntityByName(
-            { kind: 'User', namespace: userNs, name: userName },
-            { token },
-          );
-        } catch (e: any) {
-          ctx.logger.warn(
-            `Failed to fetch user entity for admin check: ${e.message}. Proceeding without group verification.`,
-          );
-        }
-
-        if (userEntity) {
-          const memberOf = (userEntity.spec?.memberOf as string[]) || [];
-          const isPlatformTeamMember = memberOf.some(
-            g => g === 'group:default/platform-team' || g === 'platform-team',
-          );
-          if (!isPlatformTeamMember) {
-            throw new Error(
-              'You must be a member of the platform-team group to decommission services. Contact your platform admin.',
-            );
-          }
-          ctx.logger.info(`Admin check passed for ${userEntityRef}.`);
-        }
+      // Fetch user entity to check group membership. Fails closed: the run
+      // continues only once platform-team membership is confirmed, so an
+      // unparseable ref, a catalog error or a missing User entity all stop it.
+      let userRef;
+      try {
+        userRef = parseEntityRef(userEntityRef);
+      } catch {
+        userRef = undefined;
       }
+      if (userRef?.kind.toLocaleLowerCase('en-US') !== 'user') {
+        throw new Error(`Caller ${userEntityRef} is not a User entity ref; cannot verify platform-team membership.`);
+      }
+
+      let userEntity;
+      try {
+        userEntity = await catalogClient.getEntityByName(
+          { kind: 'User', namespace: userRef.namespace, name: userRef.name },
+          { token },
+        );
+      } catch (e: any) {
+        throw new Error(`Could not verify platform-team membership: ${e.message}`);
+      }
+      if (!userEntity) {
+        throw new Error(`No User entity for ${userEntityRef} in the catalog; cannot verify platform-team membership.`);
+      }
+
+      const memberOf = (userEntity.spec?.memberOf as string[]) || [];
+      const isPlatformTeamMember = memberOf.some(
+        g => g === 'group:default/platform-team' || g === 'platform-team',
+      );
+      if (!isPlatformTeamMember) {
+        throw new Error(
+          'You must be a member of the platform-team group to decommission services. Contact your platform admin.',
+        );
+      }
+      ctx.logger.info(`Admin check passed for ${userEntityRef}.`);
 
       // Step 3: Look up entity to get uid and GitHub project slug
       let entityUid: string = '';

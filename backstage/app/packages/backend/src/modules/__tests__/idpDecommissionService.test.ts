@@ -139,21 +139,47 @@ describe('idp:decommission-service', () => {
     expect(outputs.summary).toContain('no GitHub repo');
   });
 
-  it('proceeds without a group check when the user entity cannot be fetched (fail-open, matches documented behaviour)', async () => {
+  // The admin check fails closed: anything short of confirmed platform-team
+  // membership stops the run before the catalog or GitHub is touched.
+  it('refuses when the user entity cannot be fetched', async () => {
     mockGetEntityByName.mockRejectedValue(new Error('catalog unreachable'));
-    const fetchMock = mockFetchSequence([
-      { ok: true, json: { metadata: { uid: 'uid-1', annotations: {} } } },
-      { ok: true, status: 204 },
-    ]);
+    const fetchMock = mockFetchSequence([]);
     const { ctx } = makeCtx({
       entityRef: 'component:default/payments-api',
       action: 'archive',
       confirmationText: 'payments-api',
     });
-    await action.handler(ctx);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect((ctx.logger.warn as jest.Mock).mock.calls.some(c => String(c[0]).includes('Proceeding without group verification'))).toBe(true);
+    await expect(action.handler(ctx)).rejects.toThrow(
+      /Could not verify platform-team membership.*catalog unreachable/,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('refuses when the caller has no User entity in the catalog', async () => {
+    mockGetEntityByName.mockResolvedValue(undefined);
+    const fetchMock = mockFetchSequence([]);
+    const { ctx } = makeCtx({
+      entityRef: 'component:default/payments-api',
+      action: 'archive',
+      confirmationText: 'payments-api',
+    });
+    await expect(action.handler(ctx)).rejects.toThrow(/No User entity for user:default\/alice/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['alice', 'group:default/platform-team'])(
+    'refuses a caller ref that is not a User ref (%s)',
+    async userRef => {
+      const fetchMock = mockFetchSequence([]);
+      const { ctx } = makeCtx(
+        { entityRef: 'component:default/payments-api', action: 'archive', confirmationText: 'payments-api' },
+        userRef,
+      );
+      await expect(action.handler(ctx)).rejects.toThrow(/not a User entity ref/);
+      expect(mockGetEntityByName).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
   it('archives the GitHub repo, strips IDP topics, and unregisters the catalog entity', async () => {
     mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
