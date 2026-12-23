@@ -59,6 +59,13 @@ const options = {
   },
 };
 
+// A service scaffolded into its own repo: catalog:register records the repo's
+// catalog-info.yaml URL, which must agree with project-slug.
+const REPO_ANNOTATIONS = {
+  'github.com/project-slug': 'acme/payments-api',
+  'backstage.io/managed-by-location': 'url:https://github.com/acme/payments-api/blob/main/catalog-info.yaml',
+};
+
 describe('idp:decommission-service', () => {
   const action = createDecommissionServiceAction(options);
 
@@ -184,7 +191,7 @@ describe('idp:decommission-service', () => {
   it('archives the GitHub repo, strips IDP topics, and unregisters the catalog entity', async () => {
     mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
     const fetchMock = mockFetchSequence([
-      { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'github.com/project-slug': 'acme/payments-api' } } } },
+      { ok: true, json: { metadata: { uid: 'uid-1', annotations: REPO_ANNOTATIONS } } },
       { ok: true, status: 200 }, // PATCH archive
       { ok: true, json: { names: ['idp', 'idp-service', 'payments'] } }, // GET topics
       { ok: true, status: 200 }, // PUT topics
@@ -212,7 +219,7 @@ describe('idp:decommission-service', () => {
   it('surfaces a specific message when GitHub archive returns 403', async () => {
     mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
     mockFetchSequence([
-      { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'github.com/project-slug': 'acme/payments-api' } } } },
+      { ok: true, json: { metadata: { uid: 'uid-1', annotations: REPO_ANNOTATIONS } } },
       { ok: false, status: 403, text: 'insufficient scope' },
     ]);
     const { ctx } = makeCtx({
@@ -226,7 +233,7 @@ describe('idp:decommission-service', () => {
   it('does not fail the action when stripping IDP topics fails — best-effort only', async () => {
     mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
     const fetchMock = mockFetchSequence([
-      { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'github.com/project-slug': 'acme/payments-api' } } } },
+      { ok: true, json: { metadata: { uid: 'uid-1', annotations: REPO_ANNOTATIONS } } },
       { ok: true, status: 200 }, // PATCH archive
       { ok: false, status: 500, text: 'topics unavailable' }, // GET topics fails
       { ok: true, status: 204 }, // unregister still happens
@@ -244,7 +251,7 @@ describe('idp:decommission-service', () => {
   it('permanently deletes the repo when action is delete, with a 403-specific message on failure', async () => {
     mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
     mockFetchSequence([
-      { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'github.com/project-slug': 'acme/payments-api' } } } },
+      { ok: true, json: { metadata: { uid: 'uid-1', annotations: REPO_ANNOTATIONS } } },
       { ok: false, status: 403, text: 'insufficient scope' },
     ]);
     const { ctx } = makeCtx({
@@ -258,7 +265,7 @@ describe('idp:decommission-service', () => {
   it('deletes the GitHub repo and unregisters the catalog entity on the happy path', async () => {
     mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
     const fetchMock = mockFetchSequence([
-      { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'github.com/project-slug': 'acme/payments-api' } } } },
+      { ok: true, json: { metadata: { uid: 'uid-1', annotations: REPO_ANNOTATIONS } } },
       { ok: true, status: 204 }, // DELETE repo
       { ok: true, status: 204 }, // unregister
     ]);
@@ -390,6 +397,154 @@ describe('idp:decommission-service', () => {
     });
     await expect(action.handler(ctx)).rejects.toThrow(/Failed to unregister entity/);
   });
+  // project-slug is written by whoever controls the entity's catalog-info.yaml,
+  // so it decides nothing on its own: it must agree with where the entity was
+  // registered from before a repo is archived or deleted.
+  describe('GitHub repo verification', () => {
+    const input = {
+      entityRef: 'component:default/payments-api',
+      action: 'delete',
+      confirmationText: 'payments-api',
+      platformRepo: 'acme/platform',
+    };
+    const entity = (annotations: Record<string, string>) => ({
+      ok: true,
+      json: { metadata: { uid: 'uid-1', annotations } },
+    });
+
+    beforeEach(() => {
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+    });
+
+    it('refuses when project-slug names a different repo than the one the entity was registered from', async () => {
+      const fetchMock = mockFetchSequence([
+        entity({
+          'github.com/project-slug': 'acme/billing',
+          'backstage.io/managed-by-location': 'url:https://github.com/acme/payments-api/blob/main/catalog-info.yaml',
+        }),
+      ]);
+      const { ctx } = makeCtx(input);
+      await expect(action.handler(ctx)).rejects.toThrow(
+        /project-slug acme\/billing does not match acme\/payments-api/,
+      );
+      // Only the entity lookup ran: no GitHub call, no unregister, no listing.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['acme', 'acme/payments-api/extra', '../payments-api', 'acme/pay ments'])(
+      'refuses a project-slug that is not owner/repo (%s)',
+      async slug => {
+        const fetchMock = mockFetchSequence([
+          entity({ 'github.com/project-slug': slug, 'backstage.io/managed-by-location': 'file:/test-suites/payments-api/catalog-info.yaml' }),
+        ]);
+        const { ctx } = makeCtx(input);
+        await expect(action.handler(ctx)).rejects.toThrow(/is not a valid owner\/repo/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([
+      ['a non-GitHub URL', { 'backstage.io/managed-by-location': 'url:https://gitlab.com/acme/payments-api/-/blob/main/catalog-info.yaml' }],
+      ['no location', {}],
+    ])('refuses when the entity was registered from %s', async (_label, location) => {
+      const fetchMock = mockFetchSequence([entity({ 'github.com/project-slug': 'acme/payments-api', ...location })]);
+      const { ctx } = makeCtx(input);
+      await expect(action.handler(ctx)).rejects.toThrow(/Cannot verify that acme\/payments-api belongs to/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('never touches the platform repo, but still unregisters the entity', async () => {
+      const fetchMock = mockFetchSequence([
+        entity({
+          'github.com/project-slug': 'Acme/Platform',
+          'backstage.io/managed-by-location': 'file:/catalog/services/payments-api/catalog-info.yaml',
+        }),
+        { ok: true, status: 204 }, // unregister
+        { ok: true, json: { tree: [] } }, // GitOps listing
+      ]);
+      const { ctx, outputs } = makeCtx(input);
+      await action.handler(ctx);
+      const urls = fetchMock.mock.calls.map(c => String(c[0]));
+      expect(urls.some(u => u.startsWith('https://api.github.com/repos/Acme/Platform') && !u.includes('/git/trees/'))).toBe(false);
+      expect(urls).toContain('http://catalog.internal/api/catalog/entities/by-uid/uid-1');
+      expect((ctx.logger.warn as jest.Mock).mock.calls.some(c => String(c[0]).includes('is the platform repo'))).toBe(true);
+      expect(outputs.summary).toContain('no GitHub repo');
+    });
+
+    // The catalog normalises a location URL before reading it, so the check
+    // must compare the normalised repo, not the first two raw path segments.
+    it.each([
+      'url:https://github.com/acme/payments-api/../../evil/repo/blob/main/catalog-info.yaml',
+      'url:https://github.com/acme/payments-api/%2e%2e/%2e%2e/evil/repo/blob/main/catalog-info.yaml',
+      'url:https://github.com/acme/payments-api\\..\\..\\evil/repo/blob/main/catalog-info.yaml',
+      'url:https://user@github.com/acme/payments-api/blob/main/catalog-info.yaml',
+      'url:http://github.com/acme/payments-api/blob/main/catalog-info.yaml',
+      'url:https://github.com.evil.example/acme/payments-api/blob/main/catalog-info.yaml',
+      // URL keeps %2f encoded, so these look normalised; a reader that
+      // decodes the path would still climb out to evil/repo.
+      'url:https://github.com/acme/payments-api/..%2f..%2fevil/repo/blob/main/catalog-info.yaml',
+      'url:https://github.com/acme/payments-api/blob/main/..%2f..%2f..%2f..%2fevil/repo/contents/catalog-info.yaml',
+      // Not the shape of a file in a repo.
+      'url:https://github.com/acme/payments-api',
+      'url:https://github.com/acme/payments-api/blob/main/catalog-info.yaml?ref=evil',
+      'url:https://github.com/acme/payments-api/blob/main/catalog-info.yaml#x',
+    ])('refuses a GitHub location that is not in plain normalised form (%s)', async location => {
+      const fetchMock = mockFetchSequence([
+        entity({ 'github.com/project-slug': 'acme/payments-api', 'backstage.io/managed-by-location': location }),
+      ]);
+      const { ctx } = makeCtx(input);
+      await expect(action.handler(ctx)).rejects.toThrow(/Cannot verify that acme\/payments-api belongs to/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Only the test-suites committed to the platform repo legitimately carry
+    // another repo's slug in a file: entity. /catalog/scaffolded is written by
+    // the backend from template input, so it proves nothing.
+    it.each([
+      'file:/catalog/scaffolded/payments-api/catalog-info.yaml',
+      'file:/catalog/ml-experiments/payments-api/catalog-info.yaml',
+      'file:/test-suites/../catalog/scaffolded/payments-api/catalog-info.yaml',
+    ])('refuses a non-platform slug from a file: location outside /test-suites (%s)', async location => {
+      const fetchMock = mockFetchSequence([
+        entity({ 'github.com/project-slug': 'acme/payments-api', 'backstage.io/managed-by-location': location }),
+      ]);
+      const { ctx } = makeCtx(input);
+      await expect(action.handler(ctx)).rejects.toThrow(/Cannot verify that acme\/payments-api belongs to/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('trusts project-slug for a test suite committed to the platform repo', async () => {
+      const fetchMock = mockFetchSequence([
+        entity({
+          'github.com/project-slug': 'acme/payments-api',
+          'backstage.io/managed-by-location': 'file:/test-suites/payments-api/catalog-info.yaml',
+        }),
+        { ok: true, status: 204 }, // DELETE repo
+        { ok: true, status: 204 }, // unregister
+        { ok: true, json: { tree: [] } }, // GitOps listing
+      ]);
+      const { ctx } = makeCtx(input);
+      await action.handler(ctx);
+      expect(fetchMock.mock.calls[1][0]).toBe('https://api.github.com/repos/acme/payments-api');
+      expect(fetchMock.mock.calls[1][1].method).toBe('DELETE');
+    });
+
+    it('matches the registration repo case-insensitively, as GitHub does', async () => {
+      const fetchMock = mockFetchSequence([
+        entity({
+          'github.com/project-slug': 'Acme/Payments-API',
+          'backstage.io/managed-by-location': 'url:https://github.com/acme/payments-api/tree/main/catalog-info.yaml',
+        }),
+        { ok: true, status: 204 }, // DELETE repo
+        { ok: true, status: 204 }, // unregister
+        { ok: true, json: { tree: [] } }, // GitOps listing
+      ]);
+      const { ctx } = makeCtx(input);
+      await action.handler(ctx);
+      expect(fetchMock.mock.calls[1][0]).toBe('https://api.github.com/repos/Acme/Payments-API');
+    });
+  });
+
   describe('GitOps file listing (platformRepo)', () => {
     const input = {
       entityRef: 'component:default/payments-api',
@@ -450,7 +605,7 @@ describe('idp:decommission-service', () => {
 
     it('strips every idp / idp-* topic, including idp-app', async () => {
       const fetchMock = mockFetchSequence([
-        { ok: true, json: { metadata: { uid: 'uid-1', annotations: { 'github.com/project-slug': 'acme/payments-api' } } } },
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: REPO_ANNOTATIONS } } },
         { ok: true, status: 200 }, // PATCH archive
         { ok: true, json: { names: ['idp', 'idp-app', 'idp-service', 'idpx', 'payments'] } },
         { ok: true, status: 200 }, // PUT topics
