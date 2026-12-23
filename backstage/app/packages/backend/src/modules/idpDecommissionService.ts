@@ -47,17 +47,25 @@ function githubRepoOfLocation(location: string): string | undefined {
   }
   if (
     url.href !== target ||
+    // URL leaves %2f encoded, so `..%2f..%2f` survives the href check above,
+    // but a reader that decodes the path would still climb out of the repo.
+    target.includes('%') ||
     url.protocol !== 'https:' ||
     url.hostname !== 'github.com' ||
     url.port ||
     url.username ||
-    url.password
+    url.password ||
+    url.search ||
+    url.hash
   ) {
     return undefined;
   }
-  const [owner, repo] = url.pathname.split('/').slice(1, 3);
-  return owner && repo ? `${owner}/${repo}` : undefined;
+  // Only the shape of a file in a repo: /<owner>/<repo>/(blob|tree)/<ref>/<path>.
+  const match = GITHUB_FILE_PATH.exec(url.pathname);
+  return match ? `${match[1]}/${match[2]}` : undefined;
 }
+
+const GITHUB_FILE_PATH = /^\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/(?:blob|tree)\/[^/]+\/.+$/;
 
 // Test suites committed to the platform repo, bind-mounted read-only and
 // copied into /test-suites at startup. They are the only file: entities that

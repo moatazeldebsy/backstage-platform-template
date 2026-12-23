@@ -480,6 +480,14 @@ describe('idp:decommission-service', () => {
       'url:https://user@github.com/acme/payments-api/blob/main/catalog-info.yaml',
       'url:http://github.com/acme/payments-api/blob/main/catalog-info.yaml',
       'url:https://github.com.evil.example/acme/payments-api/blob/main/catalog-info.yaml',
+      // URL keeps %2f encoded, so these look normalised; a reader that
+      // decodes the path would still climb out to evil/repo.
+      'url:https://github.com/acme/payments-api/..%2f..%2fevil/repo/blob/main/catalog-info.yaml',
+      'url:https://github.com/acme/payments-api/blob/main/..%2f..%2f..%2f..%2fevil/repo/contents/catalog-info.yaml',
+      // Not the shape of a file in a repo.
+      'url:https://github.com/acme/payments-api',
+      'url:https://github.com/acme/payments-api/blob/main/catalog-info.yaml?ref=evil',
+      'url:https://github.com/acme/payments-api/blob/main/catalog-info.yaml#x',
     ])('refuses a GitHub location that is not in plain normalised form (%s)', async location => {
       const fetchMock = mockFetchSequence([
         entity({ 'github.com/project-slug': 'acme/payments-api', 'backstage.io/managed-by-location': location }),
