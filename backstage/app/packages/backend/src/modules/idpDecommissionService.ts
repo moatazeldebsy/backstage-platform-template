@@ -26,6 +26,54 @@ import { revokeLitellmKey } from './idpProvisionLitellmKey';
 
 type CatalogLocation = { id: string; type: string; target: string };
 
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const GITHUB_REPO = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * Decides which GitHub repo, if any, a decommission may archive or delete.
+ * project-slug is written by whoever controls the entity's catalog-info.yaml,
+ * so it is trusted only when it agrees with where the entity came from:
+ * - registered from a GitHub URL (catalog:register, GitHub discovery): the
+ *   slug must name that same repo;
+ * - registered from a file: location: trusted, since those files are written
+ *   by Backstage itself (idp:catalog-register-local) or bind-mounted from the
+ *   platform repo;
+ * - anything else: refused.
+ * Returns undefined for the platform repo, which is never archived or deleted:
+ * services and test suites that live inside it carry its slug.
+ */
+export function resolveRepoToDecommission(
+  projectSlug: string,
+  managedByLocation: string,
+  platformRepo: string | undefined,
+): [string, string] | undefined {
+  const parts = projectSlug.split('/');
+  if (parts.length !== 2 || !GITHUB_OWNER.test(parts[0]) || !GITHUB_REPO.test(parts[1])) {
+    throw new Error(`github.com/project-slug ${JSON.stringify(projectSlug)} is not a valid owner/repo.`);
+  }
+  const slug = parts.join('/').toLowerCase();
+  if (platformRepo && slug === platformRepo.toLowerCase()) {
+    return undefined;
+  }
+
+  if (managedByLocation.startsWith('file:')) {
+    return [parts[0], parts[1]];
+  }
+  const prefix = 'url:https://github.com/';
+  if (managedByLocation.startsWith(prefix)) {
+    const registered = managedByLocation.slice(prefix.length).split('/').slice(0, 2).join('/');
+    if (registered.toLowerCase() !== slug) {
+      throw new Error(
+        `github.com/project-slug ${projectSlug} does not match ${registered}, the repo this entity was registered from. Refusing to touch either repo.`,
+      );
+    }
+    return [parts[0], parts[1]];
+  }
+  throw new Error(
+    `Cannot verify that ${projectSlug} belongs to this entity: it was registered from ${managedByLocation || 'an unknown location'}, not a GitHub URL or a local file.`,
+  );
+}
+
 export function createDecommissionServiceAction(options: {
   integrations: ScmIntegrations;
   discovery: any;
@@ -147,6 +195,8 @@ export function createDecommissionServiceAction(options: {
       let ghOwner: string = '';
       let ghRepo: string = '';
       let litellmKeyId: string = '';
+      let projectSlug: string | undefined;
+      let managedByLocation: string = '';
 
       try {
         const entityResp = await fetch(
@@ -167,21 +217,28 @@ export function createDecommissionServiceAction(options: {
         litellmKeyId =
           entity.metadata.annotations?.['backstage.io/litellm-virtual-key-id'] ?? '';
 
-        const projectSlug =
-          entity.metadata.annotations?.['github.com/project-slug'];
-        if (projectSlug) {
-          const parts = projectSlug.split('/');
-          ghOwner = parts[0];
-          ghRepo = parts[1];
-          ctx.logger.info(`Found GitHub repo: ${ghOwner}/${ghRepo}`);
-        } else {
-          ctx.logger.warn(
-            'Entity has no github.com/project-slug annotation. Skipping GitHub API call.',
-          );
-        }
+        projectSlug = entity.metadata.annotations?.['github.com/project-slug'];
+        managedByLocation =
+          entity.metadata.annotations?.['backstage.io/managed-by-location'] ?? '';
       } catch (e: any) {
         throw new Error(
           `Failed to look up entity in catalog: ${e.message}`,
+        );
+      }
+
+      if (projectSlug) {
+        const repo = resolveRepoToDecommission(projectSlug, managedByLocation, platformRepo);
+        if (repo) {
+          [ghOwner, ghRepo] = repo;
+          ctx.logger.info(`Found GitHub repo: ${ghOwner}/${ghRepo}`);
+        } else {
+          ctx.logger.warn(
+            `github.com/project-slug ${projectSlug} is the platform repo, which a service decommission never archives or deletes. Skipping GitHub API call.`,
+          );
+        }
+      } else {
+        ctx.logger.warn(
+          'Entity has no github.com/project-slug annotation. Skipping GitHub API call.',
         );
       }
 
