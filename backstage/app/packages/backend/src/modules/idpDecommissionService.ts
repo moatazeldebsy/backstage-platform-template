@@ -30,14 +30,59 @@ const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const GITHUB_REPO = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 
 /**
+ * The owner/repo a `url:` location reads from, or undefined unless the target
+ * is a plain https://github.com URL already in normalised form. The catalog
+ * normalises the URL before reading it, so `acme/x/../../evil/y/...` (or its
+ * percent-encoded or backslash spellings) reads evil/y: comparing raw path
+ * segments would trust the wrong repo.
+ */
+function githubRepoOfLocation(location: string): string | undefined {
+  if (!location.startsWith('url:')) return undefined;
+  const target = location.slice('url:'.length);
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    return undefined;
+  }
+  if (
+    url.href !== target ||
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    url.port ||
+    url.username ||
+    url.password
+  ) {
+    return undefined;
+  }
+  const [owner, repo] = url.pathname.split('/').slice(1, 3);
+  return owner && repo ? `${owner}/${repo}` : undefined;
+}
+
+// Test suites committed to the platform repo, bind-mounted read-only and
+// copied into /test-suites at startup. They are the only file: entities that
+// legitimately carry another repo's slug. Other file: locations, such as
+// /catalog/scaffolded, are written by the backend from template input and
+// prove nothing about a repo.
+const TRUSTED_FILE_PREFIX = '/test-suites/';
+
+function isTrustedFileLocation(location: string): boolean {
+  if (!location.startsWith('file:')) return false;
+  const filePath = location.slice('file:'.length);
+  return (
+    filePath.startsWith(TRUSTED_FILE_PREFIX) &&
+    !filePath.includes('\\') &&
+    !filePath.split('/').some(segment => segment === '..' || segment === '.')
+  );
+}
+
+/**
  * Decides which GitHub repo, if any, a decommission may archive or delete.
  * project-slug is written by whoever controls the entity's catalog-info.yaml,
  * so it is trusted only when it agrees with where the entity came from:
  * - registered from a GitHub URL (catalog:register, GitHub discovery): the
  *   slug must name that same repo;
- * - registered from a file: location: trusted, since those files are written
- *   by Backstage itself (idp:catalog-register-local) or bind-mounted from the
- *   platform repo;
+ * - registered from a test suite committed to the platform repo: trusted;
  * - anything else: refused.
  * Returns undefined for the platform repo, which is never archived or deleted:
  * services and test suites that live inside it carry its slug.
@@ -56,12 +101,11 @@ export function resolveRepoToDecommission(
     return undefined;
   }
 
-  if (managedByLocation.startsWith('file:')) {
+  if (isTrustedFileLocation(managedByLocation)) {
     return [parts[0], parts[1]];
   }
-  const prefix = 'url:https://github.com/';
-  if (managedByLocation.startsWith(prefix)) {
-    const registered = managedByLocation.slice(prefix.length).split('/').slice(0, 2).join('/');
+  const registered = githubRepoOfLocation(managedByLocation);
+  if (registered) {
     if (registered.toLowerCase() !== slug) {
       throw new Error(
         `github.com/project-slug ${projectSlug} does not match ${registered}, the repo this entity was registered from. Refusing to touch either repo.`,
@@ -70,7 +114,7 @@ export function resolveRepoToDecommission(
     return [parts[0], parts[1]];
   }
   throw new Error(
-    `Cannot verify that ${projectSlug} belongs to this entity: it was registered from ${managedByLocation || 'an unknown location'}, not a GitHub URL or a local file.`,
+    `Cannot verify that ${projectSlug} belongs to this entity: it was registered from ${managedByLocation || 'an unknown location'}, not a plain GitHub URL or a test suite in the platform repo.`,
   );
 }
 

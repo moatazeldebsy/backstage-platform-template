@@ -15,8 +15,10 @@ The repo comes from the service's `github.com/project-slug` annotation, which an
 | Entity registered from | Slug is used when |
 |---|---|
 | A GitHub URL (scaffolded on AWS, or found by GitHub discovery) | it names that same repo |
-| A local file (scaffolded on Kind, or kept in the platform repo) | always: only Backstage or the platform repo writes these |
-| Anything else, or nowhere | never: the run stops |
+| A test suite committed to the platform repo (`test-suites/<name>/catalog-info.yaml`) | always: only the platform repo writes these |
+| Any other local file, anything else, or nowhere | never: the run stops |
+
+Services scaffolded on Kind are registered without a slug, so for them step 1 is skipped.
 
 A slug that names the platform repo itself is never archived or deleted. Services and test suites that live inside the platform repo carry its slug; for those, step 1 is skipped and steps 2 and 3 still run.
 

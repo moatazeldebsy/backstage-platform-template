@@ -435,7 +435,7 @@ describe('idp:decommission-service', () => {
       'refuses a project-slug that is not owner/repo (%s)',
       async slug => {
         const fetchMock = mockFetchSequence([
-          entity({ 'github.com/project-slug': slug, 'backstage.io/managed-by-location': 'file:/catalog/scaffolded/payments-api/catalog-info.yaml' }),
+          entity({ 'github.com/project-slug': slug, 'backstage.io/managed-by-location': 'file:/test-suites/payments-api/catalog-info.yaml' }),
         ]);
         const { ctx } = makeCtx(input);
         await expect(action.handler(ctx)).rejects.toThrow(/is not a valid owner\/repo/);
@@ -471,11 +471,45 @@ describe('idp:decommission-service', () => {
       expect(outputs.summary).toContain('no GitHub repo');
     });
 
-    it('trusts project-slug for an entity registered from a file: location', async () => {
+    // The catalog normalises a location URL before reading it, so the check
+    // must compare the normalised repo, not the first two raw path segments.
+    it.each([
+      'url:https://github.com/acme/payments-api/../../evil/repo/blob/main/catalog-info.yaml',
+      'url:https://github.com/acme/payments-api/%2e%2e/%2e%2e/evil/repo/blob/main/catalog-info.yaml',
+      'url:https://github.com/acme/payments-api\\..\\..\\evil/repo/blob/main/catalog-info.yaml',
+      'url:https://user@github.com/acme/payments-api/blob/main/catalog-info.yaml',
+      'url:http://github.com/acme/payments-api/blob/main/catalog-info.yaml',
+      'url:https://github.com.evil.example/acme/payments-api/blob/main/catalog-info.yaml',
+    ])('refuses a GitHub location that is not in plain normalised form (%s)', async location => {
+      const fetchMock = mockFetchSequence([
+        entity({ 'github.com/project-slug': 'acme/payments-api', 'backstage.io/managed-by-location': location }),
+      ]);
+      const { ctx } = makeCtx(input);
+      await expect(action.handler(ctx)).rejects.toThrow(/Cannot verify that acme\/payments-api belongs to/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Only the test-suites committed to the platform repo legitimately carry
+    // another repo's slug in a file: entity. /catalog/scaffolded is written by
+    // the backend from template input, so it proves nothing.
+    it.each([
+      'file:/catalog/scaffolded/payments-api/catalog-info.yaml',
+      'file:/catalog/ml-experiments/payments-api/catalog-info.yaml',
+      'file:/test-suites/../catalog/scaffolded/payments-api/catalog-info.yaml',
+    ])('refuses a non-platform slug from a file: location outside /test-suites (%s)', async location => {
+      const fetchMock = mockFetchSequence([
+        entity({ 'github.com/project-slug': 'acme/payments-api', 'backstage.io/managed-by-location': location }),
+      ]);
+      const { ctx } = makeCtx(input);
+      await expect(action.handler(ctx)).rejects.toThrow(/Cannot verify that acme\/payments-api belongs to/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('trusts project-slug for a test suite committed to the platform repo', async () => {
       const fetchMock = mockFetchSequence([
         entity({
           'github.com/project-slug': 'acme/payments-api',
-          'backstage.io/managed-by-location': 'file:/catalog/scaffolded/payments-api/catalog-info.yaml',
+          'backstage.io/managed-by-location': 'file:/test-suites/payments-api/catalog-info.yaml',
         }),
         { ok: true, status: 204 }, // DELETE repo
         { ok: true, status: 204 }, // unregister
