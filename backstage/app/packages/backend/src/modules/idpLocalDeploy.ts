@@ -5,6 +5,7 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 import { promises as fs } from 'fs';
 import * as path from 'path';
+import { makeValidator } from '@backstage/catalog-model';
 
 const execAsync = promisify(exec);
 
@@ -315,29 +316,38 @@ export function createCatalogRegisterLocalAction() {
         backstageUrl = 'http://localhost:7007',
       } = ctx.input;
 
+      // Template parameters reach these. entityName and namespace become a
+      // directory and an entity ref, so they must be plain catalog names:
+      // `../../test-suites/x` would otherwise write outside catalogRootDir.
+      const validator = makeValidator();
+      for (const [field, value, valid] of [
+        ['entityName', entityName, validator.isValidEntityName(entityName)],
+        ['namespace', namespace, validator.isValidNamespace(namespace)],
+        ['entityKind', entityKind, validator.isValidKind(entityKind)],
+      ] as const) {
+        if (!valid) {
+          throw new Error(`Invalid ${field} ${JSON.stringify(value)}: not a valid Backstage catalog ${field === 'entityKind' ? 'kind' : 'name'}.`);
+        }
+      }
+
       const entityDir = path.join(catalogRootDir, entityName);
       const catalogInfoPath = path.join(entityDir, 'catalog-info.yaml');
 
-      // YAML built by hand — no yaml dependency needed, the shape is fixed.
-      const annotationLines = Object.entries(annotations)
-        .map(([k, v]) => `    ${k}: ${JSON.stringify(v)}`)
-        .join('\n');
-      const yaml = `${[
-        'apiVersion: backstage.io/v1alpha1',
-        `kind: ${entityKind}`,
-        'metadata:',
-        `  name: ${entityName}`,
-        `  namespace: ${namespace}`,
-        description ? `  description: ${JSON.stringify(description)}` : '',
-        annotationLines ? '  annotations:' : '',
-        annotationLines,
-        'spec:',
-        `  type: ${entityType}`,
-        `  lifecycle: experimental`,
-        `  owner: ${owner}`,
-      ]
-        .filter(Boolean)
-        .join('\n')}\n`;
+      // Serialised, never concatenated, so a newline in a template parameter
+      // stays inside its value instead of adding keys. JSON is valid YAML and
+      // needs no extra dependency.
+      const entity = {
+        apiVersion: 'backstage.io/v1alpha1',
+        kind: entityKind,
+        metadata: {
+          name: entityName,
+          namespace,
+          ...(description ? { description } : {}),
+          ...(Object.keys(annotations).length ? { annotations } : {}),
+        },
+        spec: { type: entityType, lifecycle: 'experimental', owner },
+      };
+      const yaml = `${JSON.stringify(entity, null, 2)}\n`;
 
       await fs.mkdir(entityDir, { recursive: true });
       await fs.writeFile(catalogInfoPath, yaml, 'utf8');

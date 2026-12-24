@@ -1,4 +1,5 @@
 import type { ActionContext } from '@backstage/plugin-scaffolder-node';
+import * as yaml from 'yaml';
 
 // exec is promisify()'d in the module under test — every command is a single
 // shell string, not execFile's array form, so the mock follows Node's
@@ -286,11 +287,14 @@ describe('idp:catalog-register-local', () => {
     await action.handler(ctx);
 
     expect(mockMkdir).toHaveBeenCalledWith('/catalog/scaffolded/payments-api', { recursive: true });
-    const [writtenPath, yaml] = mockWriteFile.mock.calls[0];
+    const [writtenPath, written] = mockWriteFile.mock.calls[0];
     expect(writtenPath).toBe('/catalog/scaffolded/payments-api/catalog-info.yaml');
-    expect(yaml).toContain('kind: Component');
-    expect(yaml).toContain('name: payments-api');
-    expect(yaml).toContain('owner: platform-team');
+    expect(yaml.parse(written)).toEqual({
+      apiVersion: 'backstage.io/v1alpha1',
+      kind: 'Component',
+      metadata: { name: 'payments-api', namespace: 'default' },
+      spec: { type: 'service', lifecycle: 'experimental', owner: 'platform-team' },
+    });
 
     expect(outputs.entityRef).toBe('component:default/payments-api');
     expect(outputs.catalogInfoPath).toBe('/catalog/scaffolded/payments-api/catalog-info.yaml');
@@ -309,9 +313,51 @@ describe('idp:catalog-register-local', () => {
       annotations: { 'github.com/project-slug': 'acme/payments-api' },
     });
     await action.handler(ctx);
-    const yaml = mockWriteFile.mock.calls[0][1] as string;
-    expect(yaml).toContain('description: "Handles payments"');
-    expect(yaml).toContain('github.com/project-slug: "acme/payments-api"');
+    const doc = yaml.parse(mockWriteFile.mock.calls[0][1] as string);
+    expect(doc.metadata.description).toBe('Handles payments');
+    expect(doc.metadata.annotations).toEqual({ 'github.com/project-slug': 'acme/payments-api' });
+  });
+
+  // Template parameters reach these fields. The file used to be built by
+  // string concatenation, so a newline in one of them could add keys.
+  it('writes every field as data, so a newline cannot add keys', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 201, text: async () => '' }) as unknown as typeof fetch;
+    const injected = 'x\n  annotations:\n    github.com/project-slug: victim/repo';
+    const { ctx } = makeCtx({
+      entityName: 'payments-api',
+      description: injected,
+      owner: `team-a\n  lifecycle: production`,
+      entityType: `service\n  owner: someone-else`,
+    });
+    await action.handler(ctx);
+    const doc = yaml.parse(mockWriteFile.mock.calls[0][1] as string);
+    expect(doc.metadata.description).toBe(injected);
+    expect(doc.metadata.annotations).toBeUndefined();
+    expect(doc.spec).toEqual({
+      type: `service\n  owner: someone-else`,
+      lifecycle: 'experimental',
+      owner: `team-a\n  lifecycle: production`,
+    });
+  });
+
+  // entityName and namespace become a directory and an entity ref; kind
+  // becomes the entity kind. Each must be a plain Backstage name.
+  it.each([
+    ['entityName', '../../test-suites/payments-api'],
+    ['entityName', 'payments/api'],
+    ['entityName', '..'],
+    ['entityName', 'payments-api\nkind: Group'],
+    ['namespace', '../default'],
+    ['namespace', 'default\nx: y'],
+    ['entityKind', 'Component\nmetadata: {}'],
+    ['entityKind', '../Component'],
+  ])('refuses an invalid %s (%j) before writing anything', async (field, value) => {
+    global.fetch = jest.fn() as unknown as typeof fetch;
+    const { ctx } = makeCtx({ entityName: 'payments-api', [field]: value });
+    await expect(action.handler(ctx)).rejects.toThrow(new RegExp(`Invalid ${field}`));
+    expect(mockMkdir).not.toHaveBeenCalled();
+    expect(mockWriteFile).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('treats a 409 (already registered) as success, not a warning', async () => {
