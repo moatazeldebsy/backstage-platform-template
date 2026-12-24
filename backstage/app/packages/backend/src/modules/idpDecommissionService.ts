@@ -26,6 +26,106 @@ import { revokeLitellmKey } from './idpProvisionLitellmKey';
 
 type CatalogLocation = { id: string; type: string; target: string };
 
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const GITHUB_REPO = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * The owner/repo a `url:` location reads from, or undefined unless the target
+ * is a plain https://github.com URL already in normalised form. The catalog
+ * normalises the URL before reading it, so `acme/x/../../evil/y/...` (or its
+ * percent-encoded or backslash spellings) reads evil/y: comparing raw path
+ * segments would trust the wrong repo.
+ */
+function githubRepoOfLocation(location: string): string | undefined {
+  if (!location.startsWith('url:')) return undefined;
+  const target = location.slice('url:'.length);
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    return undefined;
+  }
+  if (
+    url.href !== target ||
+    // URL leaves %2f encoded, so `..%2f..%2f` survives the href check above,
+    // but a reader that decodes the path would still climb out of the repo.
+    target.includes('%') ||
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    url.port ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    return undefined;
+  }
+  // Only the shape of a file in a repo: /<owner>/<repo>/(blob|tree)/<ref>/<path>.
+  const match = GITHUB_FILE_PATH.exec(url.pathname);
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
+
+const GITHUB_FILE_PATH = /^\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/(?:blob|tree)\/[^/]+\/.+$/;
+
+// Test suites committed to the platform repo, bind-mounted read-only and
+// copied into /test-suites at startup. They are the only file: entities that
+// legitimately carry another repo's slug. Other file: locations, such as
+// /catalog/scaffolded, are written by the backend from template input and
+// prove nothing about a repo.
+const TRUSTED_FILE_PREFIX = '/test-suites/';
+
+function isTrustedFileLocation(location: string): boolean {
+  if (!location.startsWith('file:')) return false;
+  const filePath = location.slice('file:'.length);
+  return (
+    filePath.startsWith(TRUSTED_FILE_PREFIX) &&
+    !filePath.includes('\\') &&
+    !filePath.split('/').some(segment => segment === '..' || segment === '.')
+  );
+}
+
+/**
+ * Decides which GitHub repo, if any, a decommission may archive or delete.
+ * project-slug is written by whoever controls the entity's catalog-info.yaml,
+ * so it is trusted only when it agrees with where the entity came from:
+ * - registered from a GitHub URL (catalog:register, GitHub discovery): the
+ *   slug must name that same repo;
+ * - registered from a test suite committed to the platform repo: trusted;
+ * - anything else: refused.
+ * Returns undefined for the platform repo, which is never archived or deleted:
+ * services and test suites that live inside it carry its slug.
+ */
+export function resolveRepoToDecommission(
+  projectSlug: string,
+  managedByLocation: string,
+  platformRepo: string | undefined,
+): [string, string] | undefined {
+  const parts = projectSlug.split('/');
+  if (parts.length !== 2 || !GITHUB_OWNER.test(parts[0]) || !GITHUB_REPO.test(parts[1])) {
+    throw new Error(`github.com/project-slug ${JSON.stringify(projectSlug)} is not a valid owner/repo.`);
+  }
+  const slug = parts.join('/').toLowerCase();
+  if (platformRepo && slug === platformRepo.toLowerCase()) {
+    return undefined;
+  }
+
+  if (isTrustedFileLocation(managedByLocation)) {
+    return [parts[0], parts[1]];
+  }
+  const registered = githubRepoOfLocation(managedByLocation);
+  if (registered) {
+    if (registered.toLowerCase() !== slug) {
+      throw new Error(
+        `github.com/project-slug ${projectSlug} does not match ${registered}, the repo this entity was registered from. Refusing to touch either repo.`,
+      );
+    }
+    return [parts[0], parts[1]];
+  }
+  throw new Error(
+    `Cannot verify that ${projectSlug} belongs to this entity: it was registered from ${managedByLocation || 'an unknown location'}, not a plain GitHub URL or a test suite in the platform repo.`,
+  );
+}
+
 export function createDecommissionServiceAction(options: {
   integrations: ScmIntegrations;
   discovery: any;
@@ -147,6 +247,8 @@ export function createDecommissionServiceAction(options: {
       let ghOwner: string = '';
       let ghRepo: string = '';
       let litellmKeyId: string = '';
+      let projectSlug: string | undefined;
+      let managedByLocation: string = '';
 
       try {
         const entityResp = await fetch(
@@ -167,21 +269,28 @@ export function createDecommissionServiceAction(options: {
         litellmKeyId =
           entity.metadata.annotations?.['backstage.io/litellm-virtual-key-id'] ?? '';
 
-        const projectSlug =
-          entity.metadata.annotations?.['github.com/project-slug'];
-        if (projectSlug) {
-          const parts = projectSlug.split('/');
-          ghOwner = parts[0];
-          ghRepo = parts[1];
-          ctx.logger.info(`Found GitHub repo: ${ghOwner}/${ghRepo}`);
-        } else {
-          ctx.logger.warn(
-            'Entity has no github.com/project-slug annotation. Skipping GitHub API call.',
-          );
-        }
+        projectSlug = entity.metadata.annotations?.['github.com/project-slug'];
+        managedByLocation =
+          entity.metadata.annotations?.['backstage.io/managed-by-location'] ?? '';
       } catch (e: any) {
         throw new Error(
           `Failed to look up entity in catalog: ${e.message}`,
+        );
+      }
+
+      if (projectSlug) {
+        const repo = resolveRepoToDecommission(projectSlug, managedByLocation, platformRepo);
+        if (repo) {
+          [ghOwner, ghRepo] = repo;
+          ctx.logger.info(`Found GitHub repo: ${ghOwner}/${ghRepo}`);
+        } else {
+          ctx.logger.warn(
+            `github.com/project-slug ${projectSlug} is the platform repo, which a service decommission never archives or deletes. Skipping GitHub API call.`,
+          );
+        }
+      } else {
+        ctx.logger.warn(
+          'Entity has no github.com/project-slug annotation. Skipping GitHub API call.',
         );
       }
 
