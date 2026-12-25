@@ -11,7 +11,7 @@
 [![Live demo](https://img.shields.io/badge/live%20demo-try%20it-36baa2)](https://moatazeldebsy.github.io/backstage-platform-template/demo/)
 [![Roadmap](https://img.shields.io/badge/roadmap-GitHub%20Project-8250df)](https://github.com/users/moatazeldebsy/projects/5)
 
-A Backstage developer portal, golden-path Helm chart, 59 scaffold templates, an AI/ML platform and full observability — wired to both a local Kind cluster and AWS EKS. Runs locally in ~15 minutes.
+A Backstage developer portal, golden-path Helm chart, 60 scaffold templates, an AI/ML platform and full observability — wired to both a local Kind cluster and AWS EKS. Runs locally in ~15 minutes.
 
 ![Platform Planes](docs/assets/platform-planes.png)
 
@@ -31,10 +31,10 @@ A Backstage developer portal, golden-path Helm chart, 59 scaffold templates, an 
 
 ## What you get
 
-- **Developer portal**: Backstage with catalog, TechDocs, Tech Radar and 59 software templates (services, QA suites, mobile, AI/ML, infra). See [Golden Path](docs/golden-path.md).
+- **Developer portal**: Backstage with catalog, TechDocs, Tech Radar and 60 software templates (services, QA suites, mobile, AI/ML, infra). See [Golden Path](docs/golden-path.md).
 - **Golden-path chart**: one Helm chart for every service, with health checks, metrics, RBAC, PDBs and optional Argo Rollouts canaries.
-- **Shift-left quality**: a Bronze/Silver/Gold scorecard, PR quality gates and contract testing. See [Shift-Left Quality](docs/shift-left.md).
-- **AI/ML platform**: KAgent agents, 8 MCP servers, MLflow and Langfuse, all behind one AI Gateway and LiteLLM. See [AI Assistant](docs/ai-assistant.md).
+- **Shift-left quality**: a Bronze/Silver/Gold scorecard, PR quality gates and contract testing. CI signs images and attests their test, coverage and vulnerability results; on AWS, [Kyverno checks that evidence](aws/policies/verify-image-evidence.yaml) in audit mode. See [Shift-Left Quality](docs/shift-left.md).
+- **AI/ML platform**: KAgent agents, 8 MCP servers, MLflow and Langfuse, all behind one AI Gateway and LiteLLM. Agents and scaffolded LLM apps call models with their own LiteLLM key, so budgets and spend are tracked per service ([ADR-0010](docs/design/adr-0010-ai-gateway-caller-identity.md)). See [AI Assistant](docs/ai-assistant.md).
 - **Observability**: Prometheus, Grafana, Loki, Tempo, Sloth SLOs, DORA and FinOps. See [DORA + FinOps](docs/dora-finops.md).
 - **Claude Metrics**: Claude Code adoption, sessions, lines of code, cost and tool acceptance in Backstage. Locally it reads Claude Code's own OpenTelemetry metrics; `bootstrap-local.sh` generates the ingest token and prints the exports. See [Claude Metrics](docs/claude-metrics.md).
 - **Engineering Intelligence**: evidence-backed health scores and a maturity model built from the platform's own telemetry. See [docs](docs/engineering-intelligence/product-vision.md).
@@ -50,7 +50,7 @@ A Backstage developer portal, golden-path Helm chart, 59 scaffold templates, an 
 | **Local (Kind)** | `git`, `docker`, `kind` ≥ 0.27, `kubectl`, `helm` ≥ 3.14 — `brew install kind kubectl helm docker` on macOS |
 | **AWS** | Everything above, plus `aws` CLI (run `aws configure`), `terraform` ≥ 1.5, `jq` |
 
-`./scripts/prereqs.sh` checks all of it, `--install` installs what is missing (Homebrew on macOS; apt/dnf and checksum-verified downloads on Linux), and `--recommend` sizes the install to your machine. `setup.sh` runs these for you.
+`./scripts/prereqs.sh` checks all of it, `--install` installs what is missing (Homebrew on macOS; apt/dnf and checksum-verified downloads on Linux), and `--recommend` sizes the install to your machine (add `--target aws` for a sizing profile and an estimated monthly cost). `setup.sh` runs these for you.
 
 Give Docker **13 GB** for the core platform, or **16 GB** for everything including AI/ML. See [machine requirements](docs/local-setup.md#machine-requirements--and-what-to-do-if-you-dont-have-them).
 
@@ -82,7 +82,7 @@ All URLs and credentials: [Local Setup → Access services](docs/local-setup.md#
 
 | Component | Tested version |
 |---|---|
-| Backstage | v1.50.4 |
+| Backstage | v1.56.2 |
 | Kubernetes | 1.35 (EKS) · 1.33.1 (Kind) |
 | Helm | 3.x / 4.x |
 | Kind | ≥ 0.27 |
