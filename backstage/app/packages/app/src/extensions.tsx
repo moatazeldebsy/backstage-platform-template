@@ -22,6 +22,7 @@ import {
   findFailedTurn,
   isHumanInputCall,
 } from './aiAgentErrors';
+import { findCompletedReply, parseA2ABody } from './aiAgentReply';
 import { createFrontendPlugin, PageBlueprint, createRouteRef, FrontendPlugin } from '@backstage/frontend-plugin-api';
 import { EntityContentBlueprint } from '@backstage/plugin-catalog-react/alpha';
 import { useEntity, catalogApiRef } from '@backstage/plugin-catalog-react';
@@ -531,19 +532,17 @@ function AiAssistantPage() {
         throw new Error(`KAgent request failed: ${a2aRes.status}`);
       }
 
-      // a2a returns a streamed text/event-stream response for normal turns;
-      // contextId (if present at all) comes via session polling instead.
-      // Only attempt to parse direct JSON responses — reading the body of an
-      // event-stream response would block until the full agent turn completes.
+      // Through the KAgent controller, a2a streams text/event-stream and the
+      // contextId comes via session polling. Called directly on the agent pod
+      // (the identity path), it answers with the finished task as JSON, which
+      // the Go runtime labels text/plain; that session can't be read through
+      // /api/proxy/kagent, so the answer must come from this body. Reading the
+      // body of an event stream would block until the whole turn completes.
+      // See aiAgentReply.ts.
       let sessionId: string | null = contextIdRef.current;
       const contentType = a2aRes.headers.get('content-type') ?? '';
-      if (contentType.includes('application/json')) {
-        let a2aBody: any = null;
-        try {
-          a2aBody = await a2aRes.json();
-        } catch {
-          // ignore — fall through to session polling
-        }
+      if (!contentType.includes('text/event-stream')) {
+        const a2aBody = parseA2ABody(contentType, await a2aRes.text().catch(() => ''));
         if (a2aBody?.result?.contextId) sessionId = a2aBody.result.contextId;
         // A turn whose model call failed can come back as a failed task (or a
         // JSON-RPC error) right here — no need to poll for an answer that will
@@ -551,6 +550,13 @@ function AiAssistantPage() {
         const immediateFailure =
           a2aBody?.error?.message ?? (a2aBody?.result ? findFailedTurn([a2aBody.result], sentAt) : null);
         if (immediateFailure) throw new Error(describeAgentFailure(String(immediateFailure)));
+        const directReply = findCompletedReply(a2aBody?.result);
+        if (directReply) {
+          contextIdRef.current = sessionId;
+          if (userRef && sessionId) localStorage.setItem(`ai-chat-ctx:${userRef}`, sessionId);
+          setMessages(prev => [...prev, { id: uuidv4(), role: 'assistant', text: directReply }]);
+          return;
+        }
       } else {
         // Drain the event-stream body in the background without awaiting it —
         // cancelling it instead would signal a client disconnect that can
