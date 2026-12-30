@@ -1,4 +1,7 @@
-import { checkPolicy } from '../policy.js';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { checkPolicy, loadPolicy, resetPolicyCache } from '../policy.js';
 
 describe('checkPolicy (default policy)', () => {
   it('requires approval for sync_app on any target', () => {
@@ -39,5 +42,38 @@ describe('checkPolicy (default policy)', () => {
     const result = checkPolicy('delete_everything', 'prod');
     expect(result.requiresApproval).toBe(true);
     expect(result.matchedRule).toBe('default-fallback');
+  });
+});
+
+describe('checkPolicy (shipped ConfigMap)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'policy-'));
+  beforeAll(() => {
+    // The JSON is an indented block scalar, so everything after the key is the policy.
+    const yaml = fs.readFileSync(path.join(process.cwd(), '../../kubernetes/kagent/policies/configmap.yaml'), 'utf-8');
+    const file = path.join(dir, 'policy.json');
+    fs.writeFileSync(file, yaml.split('policy.json: |')[1]);
+    resetPolicyCache();
+    loadPolicy(file);
+  });
+  afterAll(() => {
+    resetPolicyCache();
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it.each([
+    ['sync_app', 'payments-dev', false],
+    ['sync_app', 'payments-staging', false],
+    ['sync_app', 'prod-payments', true],
+    ['sync_app', 'payments-prod', true],
+    ['sync_app', 'payments-prod@v2', true],
+    ['sync_app', 'payments-dev@some-branch', true],
+    ['sync_app', 'payments-dev@HEAD+prune', true],
+    ['rollback_app', 'payments-dev@3', true],
+    ['approve_pr', 'org/repo#1@abc', true],
+    ['scaffold_test_suite', 'default/playwright-e2e-suite', true],
+    ['scaffold_service', 'default/slo-definition', false],
+    ['scaffold_service', 'default/s3-bucket-crossplane', true],
+  ])('%s on %s → requires approval: %s', (action, target, expected) => {
+    expect(checkPolicy(action, target).requiresApproval).toBe(expected);
   });
 });

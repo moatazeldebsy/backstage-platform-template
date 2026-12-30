@@ -207,6 +207,15 @@ describe('list_deployments', () => {
   });
 });
 
+describe('list_deployments namespace', () => {
+  it('rejects a value that would change the K8s API path', async () => {
+    const client = await buildClient();
+    const result = await client.callTool({ name: 'list_deployments', arguments: { namespace: '../../../../api/v1/namespaces/kagent/configmaps?x=' } }) as { isError?: boolean };
+    expect(result.isError).toBe(true);
+    expect(fetchMock()).not.toHaveBeenCalled();
+  });
+});
+
 // ── list_templates ────────────────────────────────────────────────────────────
 
 describe('list_templates', () => {

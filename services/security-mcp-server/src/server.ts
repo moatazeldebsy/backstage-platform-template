@@ -63,6 +63,12 @@ async function fetchK8s(path: string) {
   return fetchWithTimeout(`${K8S_API}${path}`, { headers });
 }
 
+// repo goes into the GitHub API path, so anything but a plain owner/name (extra
+// segments, "..", "?") would point our token at a different endpoint.
+const repoSchema = z.string()
+  .regex(/^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/, 'must be owner/name')
+  .describe('Full repo name e.g. org/my-service');
+
 export function createServer(agentId: string = 'unknown') {
   const server = new McpServer({ name: SERVER_NAME, version: '0.1.0' });
 
@@ -75,7 +81,7 @@ export function createServer(agentId: string = 'unknown') {
     'list_vulnerable_deps',
     'List open Dependabot alerts (vulnerable dependencies) for a repository',
     {
-      repo: z.string().describe('Full repo name e.g. org/my-service'),
+      repo: repoSchema,
       severity: z.enum(['low', 'medium', 'high', 'critical']).optional().describe('Filter by severity'),
     },
     async ({ repo, severity }) => {
@@ -117,7 +123,7 @@ export function createServer(agentId: string = 'unknown') {
     'get_secret_rotation_status',
     'List open secret-rotation reminder issues for a repository (created by the secret-rotation scaffolder template)',
     {
-      repo: z.string().describe('Full repo name e.g. org/my-service'),
+      repo: repoSchema,
     },
     async ({ repo }) => {
       const end = toolDuration.startTimer({ server: SERVER_NAME, tool: 'get_secret_rotation_status' });

@@ -177,6 +177,8 @@ describe('get_ci_status', () => {
 // ── approve_pr ─────────────────────────────────────────────────────────────────
 
 describe('approve_pr', () => {
+  const SHA = 'a'.repeat(40);
+
   it('defaults to dry_run and does not call the GitHub API', async () => {
     const client = await buildClient();
     const result = await client.callTool({
@@ -191,17 +193,17 @@ describe('approve_pr', () => {
 
   it('POSTs an APPROVE review when dry_run is false', async () => {
     const mockReview = { id: 555, html_url: 'https://github.com/org/my-service/pull/42#pullrequestreview-555' };
-    fetchMock().mockResolvedValueOnce(makeResponse(mockReview));
+    fetchMock().mockResolvedValueOnce(makeResponse({ head: { sha: SHA } })).mockResolvedValueOnce(makeResponse(mockReview));
     const client = await buildClient();
     const result = await client.callTool({
       name: 'approve_pr',
-      arguments: { repo: 'org/my-service', pr_number: 42, dry_run: false },
+      arguments: { repo: 'org/my-service', pr_number: 42, dry_run: false, head_sha: SHA },
     });
     const data = parseResult(result as { content: Array<{ type: string; text?: string }> }) as { review_id: number };
     expect(data.review_id).toBe(555);
-    const calledUrl: string = fetchMock().mock.calls[0][0];
+    const calledUrl: string = fetchMock().mock.calls[1][0];
     expect(calledUrl).toContain('/pulls/42/reviews');
-    const calledInit = fetchMock().mock.calls[0][1];
+    const calledInit = fetchMock().mock.calls[1][1];
     expect(JSON.parse(calledInit.body as string).event).toBe('APPROVE');
   });
 
@@ -210,7 +212,7 @@ describe('approve_pr', () => {
     const client = await buildClient();
     const result = await client.callTool({
       name: 'approve_pr',
-      arguments: { repo: 'org/my-service', pr_number: 42, dry_run: false },
+      arguments: { repo: 'org/my-service', pr_number: 42, dry_run: false, head_sha: SHA },
     }) as ErrorResult;
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain('403');
@@ -256,5 +258,23 @@ describe('request_changes', () => {
     }) as ErrorResult;
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain('403');
+  });
+});
+
+// ── repo validation ──────────────────────────────────────────────────────────
+
+describe('repo argument', () => {
+  it.each(['../user/repos?x=', 'org/..', 'org/.', 'org/app/pulls/7/reviews?x=', 'org/app#', 'org'])('rejects %s without calling GitHub', async repo => {
+    const client = await buildClient();
+    const result = await client.callTool({ name: 'add_pr_comment', arguments: { repo, pr_number: 1, body: 'x' } }) as ErrorResult;
+    expect(result.isError).toBe(true);
+    expect(fetchMock()).not.toHaveBeenCalled();
+  });
+
+  it.each(['org/my-service', 'org/.github', 'org/a.b_c'])('accepts %s', async repo => {
+    fetchMock().mockResolvedValueOnce(makeResponse([]));
+    const client = await buildClient();
+    const result = await client.callTool({ name: 'get_pr_diff', arguments: { repo, pr_number: 1 } }) as ErrorResult;
+    expect(result.isError).toBeFalsy();
   });
 });

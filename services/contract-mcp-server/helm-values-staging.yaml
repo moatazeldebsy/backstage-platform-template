@@ -29,7 +29,9 @@ service:
   port: 3003
   targetPort: 3003
 ingress:
-  enabled: true
+  # Disabled: /mcp has no authentication, and nothing uses this ALB — Backstage and
+  # KAgent reach the server over in-cluster Service DNS. See helm-values-aws.yaml.
+  enabled: false
   className: alb
   annotations:
     alb.ingress.kubernetes.io/scheme: internet-facing

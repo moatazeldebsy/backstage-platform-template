@@ -69,6 +69,16 @@ env:
     value: "3002"
   - name: GITHUB_ORG
     value: "moatazeldebsy"
+  # Consent and approval gate for scaffold_test_suite (docs/agent-approvals.md).
+  # Declared here, not patched in by bootstrap: ArgoCD selfHeal strips the latter.
+  - name: APPROVAL_SERVICE_URL
+    value: "http://approval-service.services-dev.svc.cluster.local:3009"
+  - name: APPROVAL_SERVICE_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: approval-service-auth
+        key: SERVICE_TOKEN
+        optional: true
 
 securityContext:
   allowPrivilegeEscalation: false

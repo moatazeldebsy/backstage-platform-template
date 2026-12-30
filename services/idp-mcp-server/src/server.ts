@@ -444,7 +444,8 @@ export function createServer(agentId = 'unknown', userRef = '') {
   server.tool(
     'list_deployments',
     'List Kubernetes Deployments and their readiness status.',
-    { namespace: z.string().optional().describe('K8s namespace. Omit to query services-dev and services.') },
+    // Goes into the K8s API path, so only a real namespace name is allowed.
+    { namespace: z.string().max(63).regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, 'must be a Kubernetes namespace name').optional().describe('K8s namespace. Omit to query services-dev and services.') },
     async ({ namespace }) => {
       const end = toolDuration.startTimer({ server: SERVER_NAME, tool: 'list_deployments' });
       agentToolCalls.inc({ server: SERVER_NAME, tool: 'list_deployments', agent: agentId });
@@ -683,7 +684,7 @@ export function createServer(agentId = 'unknown', userRef = '') {
     'Check whether an action on a target requires human approval before it can proceed for real (non-dry-run).',
     {
       action: z.string().describe('Tool/action name, e.g. "sync_app", "rollback_app", "approve_pr"'),
-      target: z.string().describe('The thing being acted on, e.g. an ArgoCD app name, or "org/repo#42" for a PR'),
+      target: z.string().describe('Exactly what is being acted on. sync_app/rollback_app: the approval_target their dry run returns. approve_pr: "org/repo#42@<head_sha>"'),
     },
     async ({ action, target }) => {
       const end = toolDuration.startTimer({ server: SERVER_NAME, tool: 'check_policy' });
@@ -710,7 +711,7 @@ export function createServer(agentId = 'unknown', userRef = '') {
     'Request human approval for a mutating action. Returns immediately with a pending (or auto-approved, if policy allows) approval_id — a human must then decide it in the Backstage approval UI before you retry the original tool call with approval_id set.',
     {
       action: z.string().describe('Tool/action name, e.g. "sync_app", "rollback_app", "approve_pr"'),
-      target: z.string().describe('The thing being acted on, e.g. an ArgoCD app name, or "org/repo#42" for a PR'),
+      target: z.string().describe('Exactly what is being acted on. sync_app/rollback_app: the approval_target their dry run returns. approve_pr: "org/repo#42@<head_sha>"'),
       context: z.record(z.string(), z.unknown()).optional().describe('Extra context to show the human approver (e.g. why you want to do this)'),
     },
     async ({ action, target, context }) => {
@@ -721,11 +722,11 @@ export function createServer(agentId = 'unknown', userRef = '') {
         if (!APPROVAL_SERVICE_URL) {
           return { content: [{ type: 'text' as const, text: JSON.stringify({ error: 'Approval service not deployed — Phase 4 not enabled.' }) }] };
         }
-        // scaffold_service files its own approval with the exact values; one filed
+        // The scaffold tools file their own approval with the exact values; one filed
         // here could show the approver a context that doesn't match what runs.
-        if (action === 'scaffold_service') {
+        if (action === 'scaffold_service' || action === 'scaffold_test_suite') {
           outcome = 'denied';
-          return { content: [{ type: 'text' as const, text: JSON.stringify({ error: 'Call scaffold_service directly; it requests its own approval when the template needs one.' }) }] };
+          return { content: [{ type: 'text' as const, text: JSON.stringify({ error: `Call ${action} directly; it requests its own approval when the template needs one.` }) }] };
         }
         const res = await fetchWithTimeout(`${APPROVAL_SERVICE_URL}/approvals`, {
           method: 'POST',

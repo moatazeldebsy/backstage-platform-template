@@ -119,6 +119,18 @@ async function requireConsent(userRef: string, agentId: string, action: string, 
   }
 }
 
+// What an approval is for. Everything that changes the effect of the call is part
+// of the target, so the approver sees it and an approval for one revision can't
+// be used for another. A plain sync stays just the app name. Policy rules match
+// this string (kubernetes/kagent/policies/configmap.yaml).
+export function syncTarget(app: string, revision?: string, prune = false): string {
+  if (!revision && !prune) return app;
+  return `${app}@${revision || 'HEAD'}${prune ? '+prune' : ''}`;
+}
+export function rollbackTarget(app: string, revisionId: number): string {
+  return `${app}@${revisionId}`;
+}
+
 export async function argoFetch(path: string, init: RequestInit = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), HTTP_TIMEOUT_MS);
@@ -291,7 +303,7 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
       revision: z.string().optional().describe('Git revision to sync to (defaults to HEAD of configured branch)'),
       prune: z.boolean().optional().describe('Remove resources not in Git (default false — safer)'),
       dry_run: z.boolean().optional().describe('If true, simulate the sync without applying changes'),
-      approval_id: z.string().optional().describe('Required for a real (non-dry-run) sync once the HiTL approval gate is deployed — obtain via request_approval'),
+      approval_id: z.string().optional().describe('Required for a real (non-dry-run) sync once the HiTL approval gate is deployed — obtain via request_approval, using the approval_target the dry run returns as target'),
     },
     async ({ app_name, revision, prune = false, dry_run = false, approval_id }) => {
       const end = toolDuration.startTimer({ server: SERVER_NAME, tool: 'sync_app' });
@@ -303,12 +315,12 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
           return {
             content: [{
               type: 'text' as const,
-              text: JSON.stringify({ dry_run: true, app: app_name, revision: revision ?? 'HEAD', prune, message: 'Dry run — no sync triggered. Remove dry_run: true to proceed.' }),
+              text: JSON.stringify({ dry_run: true, app: app_name, revision: revision ?? 'HEAD', prune, approval_target: syncTarget(app_name, revision, prune), message: 'Dry run — no sync triggered. Remove dry_run: true to proceed.' }),
             }],
           };
         }
         await requireConsent(userRef, agentId, 'sync_app', app_name);
-        await requireApproval('sync_app', app_name, approval_id, agentId);
+        await requireApproval('sync_app', syncTarget(app_name, revision, prune), approval_id, agentId);
         const body: Record<string, unknown> = { prune };
         if (revision) body.revision = revision;
         const res = await argoFetch(`/api/v1/applications/${encodeURIComponent(app_name)}/sync`, {
@@ -345,7 +357,7 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
       app_name: z.string().describe('ArgoCD application name'),
       revision_id: z.number().int().describe('History revision ID to rollback to (from get_app_health history)'),
       dry_run: z.boolean().optional().describe('If true, show what would be rolled back without doing it'),
-      approval_id: z.string().optional().describe('Required for a real (non-dry-run) rollback once the HiTL approval gate is deployed — obtain via request_approval'),
+      approval_id: z.string().optional().describe('Required for a real (non-dry-run) rollback once the HiTL approval gate is deployed — obtain via request_approval, using the approval_target the dry run returns as target'),
     },
     async ({ app_name, revision_id, dry_run = false, approval_id }) => {
       const end = toolDuration.startTimer({ server: SERVER_NAME, tool: 'rollback_app' });
@@ -357,12 +369,12 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
           return {
             content: [{
               type: 'text' as const,
-              text: JSON.stringify({ dry_run: true, app: app_name, revision_id, message: 'Dry run — no rollback triggered. Remove dry_run: true to proceed.' }),
+              text: JSON.stringify({ dry_run: true, app: app_name, revision_id, approval_target: rollbackTarget(app_name, revision_id), message: 'Dry run — no rollback triggered. Remove dry_run: true to proceed.' }),
             }],
           };
         }
         await requireConsent(userRef, agentId, 'rollback_app', app_name);
-        await requireApproval('rollback_app', app_name, approval_id, agentId);
+        await requireApproval('rollback_app', rollbackTarget(app_name, revision_id), approval_id, agentId);
         const res = await argoFetch(`/api/v1/applications/${encodeURIComponent(app_name)}/rollback`, {
           method: 'POST',
           body: JSON.stringify({ id: revision_id }),

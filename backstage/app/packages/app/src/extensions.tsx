@@ -1262,7 +1262,7 @@ export function ApprovalContext({ context }: { context: Record<string, unknown> 
 // scaffold, sync, roll back or approve a PR for a user only after that user
 // allows it here. Requests go through the backend's idp-approvals route, which
 // takes the user from the signed-in session.
-const CONSENT_SCOPES = ['scaffold_service', 'sync_app', 'rollback_app', 'approve_pr'];
+const CONSENT_SCOPES = ['scaffold_service', 'scaffold_test_suite', 'sync_app', 'rollback_app', 'approve_pr'];
 
 interface ConsentGrant {
   id: string;

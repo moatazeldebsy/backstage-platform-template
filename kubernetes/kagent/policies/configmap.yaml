@@ -16,6 +16,18 @@ data:
       },
       {
         "action": "sync_app",
+        "targetPattern": "*-prod*",
+        "requiresApproval": true,
+        "reason": "ArgoCD sync on a production app (the ApplicationSets name them <service>-prod) always requires human approval."
+      },
+      {
+        "action": "sync_app",
+        "targetPattern": "*@*",
+        "requiresApproval": true,
+        "reason": "Sync to a chosen revision, or with prune, can deploy unreviewed code or delete resources — require human approval."
+      },
+      {
+        "action": "sync_app",
         "targetPattern": "*",
         "requiresApproval": false,
         "reason": "Sync on non-production apps is low-risk and reversible via another sync — auto-approve."
@@ -43,6 +55,12 @@ data:
       { "action": "scaffold_service", "targetPattern": "default/enable-langfuse-tracing", "requiresApproval": false, "reason": "Opens a pull request on an existing repo — the PR review is the gate." },
       { "action": "scaffold_service", "targetPattern": "default/enable-security-scanning", "requiresApproval": false, "reason": "Opens a pull request on an existing repo — the PR review is the gate." },
       { "action": "scaffold_service", "targetPattern": "default/deploy-to-kind", "requiresApproval": false, "reason": "Deploys to the local Kind cluster only." },
+      {
+        "action": "scaffold_test_suite",
+        "targetPattern": "*",
+        "requiresApproval": true,
+        "reason": "Creates a GitHub repo and can create secrets — require human approval."
+      },
       {
         "action": "scaffold_service",
         "targetPattern": "*",

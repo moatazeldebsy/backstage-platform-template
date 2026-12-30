@@ -10,6 +10,21 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **MCP server hardening.**
+  - The staging and prod values of the `idp`, `qa`, `contract`, `argocd` and
+    `github` MCP servers no longer create ALBs. `/mcp` has no authentication, and
+    three of them were internet-facing.
+  - Approvals now cover the revision and prune flag (`sync_app`), the revision
+    (`rollback_app`) and the head commit (`approve_pr`, which now needs
+    `head_sha`). Apps named `*-prod`, and any sync with a revision or prune, need
+    a human.
+  - `scaffold_test_suite` goes through consent and approval like
+    `scaffold_service`.
+  - `fetch_service_contract` and `auto_discover_contracts` only reach
+    `services*` and `team-*` namespaces, and don't follow redirects (SSRF).
+    `repo` and `namespace` arguments can't change the API path.
+  - Existing clusters: rebuild `approval-service` together with the policy
+    ConfigMap. The old image doesn't understand the new patterns.
 - **LLM-app templates mint their own LiteLLM key.** `llm-app-langfuse` and
   `langgraph-agent` now run `idp:provision-litellm-key` (on by default, monthly
   budget `budgetUsd`, default $50) and mount the key as `ANTHROPIC_API_KEY` from

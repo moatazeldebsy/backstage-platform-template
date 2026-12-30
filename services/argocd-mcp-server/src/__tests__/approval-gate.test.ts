@@ -113,3 +113,41 @@ describe('sync_app approval gate (APPROVAL_SERVICE_URL set)', () => {
     expect(fetchMock()).not.toHaveBeenCalled();
   });
 });
+
+describe('approvals cover the exact revision', () => {
+  const approvedFor = (action: string, target: string) => makeResponse({ status: 'approved', action, target });
+
+  it.each([
+    [{ revision: 'attacker-branch' }, 'my-app@attacker-branch'],
+    [{ prune: true }, 'my-app@HEAD+prune'],
+    [{ revision: 'v2', prune: true }, 'my-app@v2+prune'],
+  ])('refuses a plain sync approval for %j', async (extra, target) => {
+    fetchMock().mockResolvedValueOnce(approvedFor('sync_app', 'my-app'));
+    const client = await buildClient();
+    const args = { app_name: 'my-app', dry_run: false, ...extra };
+    const result = await client.callTool({ name: 'sync_app', arguments: { ...args, approval_id: 'abc-1' } }) as ErrorResult;
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain('different action/target');
+    // The dry run tells the agent which target to request.
+    const dry = await client.callTool({ name: 'sync_app', arguments: { ...args, dry_run: true } });
+    expect(parseResult(dry as { content: Array<{ type: string; text?: string }> })).toMatchObject({ approval_target: target });
+  });
+
+  it('refuses a rollback approval issued for another revision', async () => {
+    fetchMock().mockResolvedValueOnce(approvedFor('rollback_app', 'my-app@3'));
+    const client = await buildClient();
+    const result = await client.callTool({ name: 'rollback_app', arguments: { app_name: 'my-app', revision_id: 4, dry_run: false, approval_id: 'abc-1' } }) as ErrorResult;
+    expect(result.isError).toBe(true);
+    expect(fetchMock()).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back with an approval for that revision', async () => {
+    fetchMock()
+      .mockResolvedValueOnce(approvedFor('rollback_app', 'my-app@3'))
+      .mockResolvedValueOnce(makeResponse({ id: 'abc-1' }))
+      .mockResolvedValueOnce(makeResponse({ metadata: { name: 'my-app' }, status: {} }));
+    const client = await buildClient();
+    const result = await client.callTool({ name: 'rollback_app', arguments: { app_name: 'my-app', revision_id: 3, dry_run: false, approval_id: 'abc-1' } }) as ErrorResult;
+    expect(result.isError).toBeFalsy();
+  });
+});

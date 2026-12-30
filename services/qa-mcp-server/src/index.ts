@@ -25,7 +25,10 @@ app.post('/mcp', express.json(), async (req, res) => {
   // Matches the other MCP servers: without this every qa span was attributed to
   // the agent id "unknown", which makes the Langfuse session grouping useless.
   const agentId = (req.get('x-agent-id') ?? req.get('user-agent') ?? 'unknown').slice(0, 64);
-  const srv = createServer(agentId);
+  // X-Backstage-User is set by Backstage's idp-ai-identity proxy and forwarded by
+  // KAgent — bound here, not taken from a tool argument (see idp-mcp-server).
+  const userRef = (req.get('x-backstage-user') ?? '').slice(0, 128);
+  const srv = createServer(agentId, userRef);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await srv.connect(transport);
   await transport.handleRequest(req, res, req.body);

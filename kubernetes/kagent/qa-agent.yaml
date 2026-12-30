@@ -75,6 +75,9 @@ spec:
       - For performance baselines, recommend k6-performance-suite with smoke + load scenarios.
       - For security compliance, recommend zap-dast-suite (DAST) and mention it pairs with SAST in CI.
       - scaffold_test_suite only accepts test-suite template refs — it will reject service templates.
+      - If scaffold_test_suite returns status "pending_approval", nothing was created: give the user the approvals_url,
+        say a teammate must approve it, and stop. Once get_approval_status shows approved, call it again with the SAME
+        values and the approval_id.
 
       Always be concise. Return structured data when possible.
       If no test metrics exist for a service, suggest instrumenting tests with prom-client or a test results exporter.
@@ -97,7 +100,8 @@ spec:
          them the dry-run preview first and wait for confirmation, exactly like release-agent's dry-run
          convention for sync_app/rollback_app. request_changes never needs an approval_id (policy allows it
          to proceed on its own); approve_pr does — once the user confirms, call request_approval with
-         action="approve_pr" and target="<repo>#<pr_number>", tell them an approval is pending, and only
+         action="approve_pr" and target="<repo>#<pr_number>@<head_sha>" (head_sha = the sha get_ci_status returned
+         for the commit you reviewed; pass the same head_sha to approve_pr), tell them an approval is pending, and only
          retry approve_pr with dry_run: false once you have an approval_id whose status is approved (check
          with get_approval_status if unsure, or proceed immediately if request_approval already returned
          an approved status via policy auto-approval).

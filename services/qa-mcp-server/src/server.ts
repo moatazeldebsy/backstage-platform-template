@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import fetch, { RequestInit } from 'node-fetch';
 import { Counter, Histogram } from 'prom-client';
+import { gateTestSuite } from './approval.js';
 import { instrumentTools } from './telemetry.js';
 
 const BACKSTAGE_URL = process.env.BACKSTAGE_URL ?? 'http://backstage:7007';
@@ -57,7 +58,7 @@ export async function fetchPrometheus(query: string) {
   return res.json() as Promise<{ data: { result: Array<{ metric: Record<string, string>; value: [number, string] }> } }>;
 }
 
-export function createServer(agentId: string = 'unknown') {
+export function createServer(agentId: string = 'unknown', userRef: string = '') {
   const server = new McpServer({
     name: 'qa-mcp-server',
     version: '1.0.0',
@@ -66,7 +67,7 @@ export function createServer(agentId: string = 'unknown') {
   // Wraps every server.tool() registered below in a Langfuse span. Must come
   // before the registrations. No-op (and does not patch anything) unless
   // tracing is enabled — see telemetry.ts.
-  instrumentTools(server, { serverName: SERVER_NAME, agentId, userRef: '' });
+  instrumentTools(server, { serverName: SERVER_NAME, agentId, userRef });
 
   // ── Tool: list_test_suites ────────────────────────────────────────────────
   server.tool(
@@ -121,13 +122,16 @@ export function createServer(agentId: string = 'unknown') {
         'Template parameter values. Required: name, description, owner, repoUrl. ' +
         'repoUrl format: "github.com?owner=OWNER&repo=REPO_NAME". Auto-constructed from name+owner if omitted.'
       ),
+      approval_id: z.string().optional().describe('The approval_id from an earlier pending_approval response. Retry with exactly the same values.'),
+      reason: z.string().optional().describe('Why this is needed, shown to the human approver.'),
     },
-    async ({ template_ref, values }) => {
+    async ({ template_ref, values, approval_id, reason }) => {
       const end = toolDuration.startTimer({ server: SERVER_NAME, tool: 'scaffold_test_suite' });
       let outcome = 'success';
       try {
-        const refParts = template_ref.split('/');
-        const templateName = refParts[refParts.length - 1];
+        // Only the default namespace: a same-named template registered elsewhere
+        // is a different template.
+        const templateName = template_ref.replace(/^template:/, '').replace(/^default\//, '');
         if (!TEST_SUITE_TEMPLATES.has(templateName)) {
           return {
             content: [{
@@ -158,12 +162,18 @@ export function createServer(agentId: string = 'unknown') {
           enrichedValues['repoUrl'] = `github.com?owner=${encodeURIComponent(urlOwner)}&repo=${encodeURIComponent(urlRepo)}`;
         }
 
+        const gate = await gateTestSuite({ templateName, values: enrichedValues, agentId, userRef, approvalId: approval_id, reason });
+        if (!gate.proceed) {
+          outcome = 'gated';
+          return { content: [{ type: 'text' as const, text: JSON.stringify(gate.response, null, 2) }] };
+        }
+
         const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
         if (BACKSTAGE_TOKEN) authHeaders['Authorization'] = `Bearer ${BACKSTAGE_TOKEN}`;
         const res = await fetchWithTimeout(`${BACKSTAGE_URL}/api/scaffolder/v2/tasks`, {
           method: 'POST',
           headers: authHeaders,
-          body: JSON.stringify({ templateRef: template_ref, values: enrichedValues }),
+          body: JSON.stringify({ templateRef: `template:default/${templateName}`, values: enrichedValues }),
         });
         if (!res.ok) throw new Error(`Scaffolder error ${res.status}: ${await res.text()}`);
         const task = await res.json() as { id: string };
