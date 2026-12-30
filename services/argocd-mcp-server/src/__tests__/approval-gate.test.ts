@@ -115,12 +115,13 @@ describe('sync_app approval gate (APPROVAL_SERVICE_URL set)', () => {
 });
 
 describe('approvals cover the exact revision', () => {
+  const SHA = 'a'.repeat(40);
   const approvedFor = (action: string, target: string) => makeResponse({ status: 'approved', action, target });
 
   it.each([
-    [{ revision: 'attacker-branch' }, 'my-app@attacker-branch'],
+    [{ revision: SHA }, `my-app@${SHA}`],
     [{ prune: true }, 'my-app@HEAD+prune'],
-    [{ revision: 'v2', prune: true }, 'my-app@v2+prune'],
+    [{ revision: SHA, prune: true }, `my-app@${SHA}+prune`],
   ])('refuses a plain sync approval for %j', async (extra, target) => {
     fetchMock().mockResolvedValueOnce(approvedFor('sync_app', 'my-app'));
     const client = await buildClient();
@@ -131,6 +132,13 @@ describe('approvals cover the exact revision', () => {
     // The dry run tells the agent which target to request.
     const dry = await client.callTool({ name: 'sync_app', arguments: { ...args, dry_run: true } });
     expect(parseResult(dry as { content: Array<{ type: string; text?: string }> })).toMatchObject({ approval_target: target });
+  });
+
+  it.each(['main', 'v2', 'refs/pull/1/head', 'a'.repeat(7)])('rejects the movable or short revision %s', async revision => {
+    const client = await buildClient();
+    const result = await client.callTool({ name: 'sync_app', arguments: { app_name: 'my-app', revision, dry_run: false, approval_id: 'abc-1' } }) as ErrorResult;
+    expect(result.isError).toBe(true);
+    expect(fetchMock()).not.toHaveBeenCalled();
   });
 
   it('refuses a rollback approval issued for another revision', async () => {

@@ -300,7 +300,8 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
     'Trigger a sync for an ArgoCD application to reconcile it with the Git source',
     {
       app_name: z.string().describe('ArgoCD application name'),
-      revision: z.string().optional().describe('Git revision to sync to (defaults to HEAD of configured branch)'),
+      // A branch or tag could move after the approval, so only a commit is accepted.
+      revision: z.string().regex(/^[0-9a-f]{40}$/, 'must be a full 40-character commit SHA').optional().describe('Full 40-character commit SHA to sync to. Omit to sync to the revision the app tracks.'),
       prune: z.boolean().optional().describe('Remove resources not in Git (default false — safer)'),
       dry_run: z.boolean().optional().describe('If true, simulate the sync without applying changes'),
       approval_id: z.string().optional().describe('Required for a real (non-dry-run) sync once the HiTL approval gate is deployed — obtain via request_approval, using the approval_target the dry run returns as target'),

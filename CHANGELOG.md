@@ -16,7 +16,7 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     three of them were internet-facing.
   - Approvals now cover the revision and prune flag (`sync_app`), the revision
     (`rollback_app`) and the head commit (`approve_pr`, which now needs
-    `head_sha`). Apps named `*-prod`, and any sync with a revision or prune, need
+    `head_sha`). `sync_app` only accepts a full commit SHA as revision. Apps named `*-prod`, and any sync with a revision or prune, need
     a human.
   - `scaffold_test_suite` goes through consent and approval like
     `scaffold_service`.

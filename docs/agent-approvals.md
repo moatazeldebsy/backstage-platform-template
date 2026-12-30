@@ -47,7 +47,7 @@ The target also carries what the call will do, so an approval can't be reused fo
 
 | Action | Target |
 |---|---|
-| `sync_app` | `<app>` for a plain sync; `<app>@<revision>`, `<app>@HEAD+prune` or `<app>@<revision>+prune` otherwise |
+| `sync_app` | `<app>` for a plain sync; `<app>@<sha>`, `<app>@HEAD+prune` or `<app>@<sha>+prune` otherwise. A revision must be a full commit SHA, because a branch or tag could move after the approval |
 | `rollback_app` | `<app>@<revision_id>` |
 | `approve_pr` | `<repo>#<pr>@<head_sha>`. The call is refused if the PR has new commits, and the review is pinned to that commit |
 
