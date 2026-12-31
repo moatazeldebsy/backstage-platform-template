@@ -9,7 +9,7 @@
 # Usage:
 #   ./scripts/check-ai-gateway.sh [manifest]
 #
-# Needs Docker, curl and python3. No cluster.
+# Needs Docker, curl, openssl and python3. No cluster.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,6 +34,8 @@ print(textwrap.dedent(text.split("  config.yaml: |\n", 1)[1].split("\n---\n", 1)
 PY
 IMAGE="$(sed -n 's/^ *image: *\(.*agentgateway:.*\)$/\1/p' "$MANIFEST")"
 [[ -n "$IMAGE" ]] || { echo "error: no agentgateway image in $MANIFEST" >&2; exit 1; }
+# Same command as bootstrap-ai.sh, so this also checks the hash format.
+printf 'admin:%s\n' "$(printf '%s' check-password | openssl passwd -apr1 -stdin)" > "$WORK/console/htpasswd"
 cp "${REPO_ROOT}/scripts/testdata/fake-ai-upstream.mjs" "$WORK/"
 
 docker network create "$NAME" >/dev/null
@@ -77,6 +79,9 @@ want() { # name got want
 contains() { # name text wanted
   if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: got ${2:0:200}, want $3"; FAILED=1; fi
 }
+lacks() { # name text unwanted
+  if [[ -n "$2" && "$2" != *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: got ${2:0:200}, want no $3"; FAILED=1; fi
+}
 refused() { # name status
   if [[ "$2" != "200" ]]; then echo "ok   $1"; else echo "FAIL $1: got 200, want anything else"; FAILED=1; fi
 }
@@ -92,6 +97,20 @@ contains model-stream "$(model_call true)" '"type":"message_stop"'
 # ADR-0010: LiteLLM must see the caller's own key.
 contains model-call-forwards-key "$(docker logs "${NAME}-up" 2>&1 | grep '"path":"/v1/messages"' | head -1)" '"x-api-key":"sk-caller"'
 
+last_call() { docker logs "${NAME}-up" 2>&1 | grep "\"path\":\"$1\"" | tail -1; } # path
+model_auth() { # base-url [curl args...]
+  local base="$1"; shift
+  curl -s -m 10 -o /dev/null "$base/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+    -d '{"model":"claude-haiku-4-5-20251001","max_tokens":5,"messages":[{"role":"user","content":"hi"}]}' "$@" || true
+  last_call /v1/messages
+}
+# A Bearer key works too. The gateway passes it on as x-api-key.
+contains model-call-forwards-bearer "$(model_auth "$AGENT" -H 'authorization: Bearer sk-bearer')" '"x-api-key":"sk-bearer"'
+# A browser logged in to the console attaches that login to the playground's calls.
+playground="$(model_auth "$CONSOLE" -u admin:check-password -H 'x-api-key: sk-playground')"
+contains playground-forwards-key "$playground" '"x-api-key":"sk-playground"'
+lacks playground-drops-console-login "$playground" 'Basic '
+
 # ── MCP ───────────────────────────────────────────────────────────────────────
 mcp() { # body [curl args...]
   local body="$1"; shift
@@ -102,6 +121,9 @@ mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"
   -D "$WORK/headers" -o /dev/null
 SESSION="$(tr -d '\r' < "$WORK/headers" | awk 'tolower($1)=="mcp-session-id:"{print $2}')"
 contains mcp-tools "$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -H "mcp-session-id: $SESSION")" '"allowed_tool"'
+mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"allowed_tool","arguments":{}}}' \
+  -H "mcp-session-id: $SESSION" -u admin:check-password -o /dev/null
+lacks mcp-drops-console-login "$(docker logs "${NAME}-up" 2>&1 | grep '"tool":"allowed_tool"' | tail -1)" 'Basic '
 
 # ── Console ───────────────────────────────────────────────────────────────────
 # Its API can change the gateway's config (storage.mode: hybrid), so agents must

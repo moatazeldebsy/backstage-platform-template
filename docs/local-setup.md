@@ -164,7 +164,7 @@ If you restart Docker Compose yourself, `--update-backstage-ip` rewires the ingr
 | Argo Rollouts | http://argo-rollouts.idp.local | — |
 | OpenCost · Pushgateway | http://opencost.idp.local · http://pushgateway.idp.local | — |
 | KAgent UI | http://kagent.idp.local | AI stack |
-| AI Gateway console | http://ai-gateway.idp.local | AI stack |
+| AI Gateway console | http://ai-gateway.idp.local (user `admin`; password: `kubectl get secret ai-gateway-console -n ml-platform -o jsonpath='{.data.password}' \| base64 -d`) | AI stack |
 | LiteLLM | http://litellm.idp.local | AI stack |
 | Langfuse | http://langfuse.idp.local | AI stack; password in the `langfuse-init` Secret |
 | MLflow | http://mlflow.idp.local | AI stack |

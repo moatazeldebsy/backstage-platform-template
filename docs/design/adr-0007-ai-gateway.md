@@ -122,6 +122,11 @@ shipping config nothing exercises. Each is one more entry in the `llm:` block.
 
 ### 7. The admin UI is on locally, and not ingressed on AWS
 
+> **Update (2026-12-31, agentgateway 1.9.0):** the console no longer runs on the
+> admin port. It has its own gateway on port 15001 and needs a login (Secret
+> `ai-gateway-console`), because its API can change the gateway's config. The
+> admin port is bound to localhost. The text below describes the first version.
+
 agentgateway's admin listener serves `/ui` (routes, MCP targets, model list) and
 `/config_dump`. This was originally `off`, which turned out to be the wrong
 default: it removed the only view into what the gateway is doing, and cost a

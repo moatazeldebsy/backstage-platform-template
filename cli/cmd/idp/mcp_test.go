@@ -47,6 +47,19 @@ func TestProbeMcpServer_FallsBackToRoot(t *testing.T) {
 	}
 }
 
+// The AI Gateway console asks for a login, so a 401 means it is running.
+func TestProbeMcpServer_NeedsLogin(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	status, _, err := probeMcpServer(srv.URL)
+	if err != nil || status != "up" {
+		t.Errorf("status = %q, err = %v, want up", status, err)
+	}
+}
+
 func TestProbeMcpServer_ServerError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
