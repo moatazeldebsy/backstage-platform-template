@@ -3227,7 +3227,7 @@ if [[ "$DEPLOY_MODE" == "aws" ]]; then
 else
   [[ "$SKIP_KAGENT"  == "false" ]] && box_row "KAgent UI             http://kagent.idp.local"
   [[ "$GATEWAY"      == "true"  ]] && box_row "AI Gateway UI         http://ai-gateway.idp.local"
-  [[ "$GATEWAY"      == "true"  ]] && box_row "  └ login             admin / password in Secret ml-platform/ai-gateway-console"
+  [[ "$GATEWAY"      == "true"  ]] && box_row "  └ login             admin / password in Secret ai-gateway-console"
   [[ "$SKIP_KAGENT"  == "false" ]] && box_row "AI Assistant          http://backstage.idp.local/ai-assistant"
   [[ "$SKIP_MLFLOW"  == "false" ]] && box_row "MLflow                http://mlflow.idp.local"
   if [[ "$LANGFUSE" == "true" ]]; then
