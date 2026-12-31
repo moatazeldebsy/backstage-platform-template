@@ -55,6 +55,14 @@ docker run -d --name "${NAME}-gw" --network "$NAME" --user 65532:65532 --read-on
   -p 127.0.0.1::3000 -p 127.0.0.1::15001 \
   "$IMAGE" -f /config/config.yaml >/dev/null
 
+# A rejected config makes the container exit, and then it has no ports to read.
+sleep 1
+if [[ "$(docker inspect -f '{{.State.Running}}' "${NAME}-gw")" != "true" ]]; then
+  echo "error: the gateway rejected its config" >&2
+  docker logs "${NAME}-gw" 2>&1 | tail -20 >&2
+  exit 1
+fi
+
 host_port() { docker port "${NAME}-gw" "$1/tcp" 2>/dev/null | head -1 | sed 's/.*://'; }
 AGENT="http://127.0.0.1:$(host_port 3000)"
 CONSOLE="http://127.0.0.1:$(host_port 15001)"
@@ -87,13 +95,19 @@ refused() { # name status
 }
 
 # ── Model calls ───────────────────────────────────────────────────────────────
-model_call() { # stream?
+model_call() { # stream? model
   curl -s -m 10 -w '\n%{http_code}' "$AGENT/v1/messages" -H 'content-type: application/json' \
     -H 'x-api-key: sk-caller' -H 'anthropic-version: 2023-06-01' \
-    -d "{\"model\":\"claude-haiku-4-5-20251001\",\"max_tokens\":5,\"stream\":$1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" || true
+    -d "{\"model\":\"$2\",\"max_tokens\":5,\"stream\":$1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" || true
 }
-want model-call "$(model_call false | tail -1)" 200
-contains model-stream "$(model_call true)" '"type":"message_stop"'
+# Every entry has its own baseUrl, so call each one. "*" is the catch-all.
+MODELS="$(awk '/^llm:/{f=1} /^mcp:/{f=0} f && $1=="-" && $2=="name:"{print $3}' "$WORK/config/config.yaml" | tr -d '"')"
+[[ -n "$MODELS" ]] || { echo "error: no llm.models in $MANIFEST" >&2; exit 1; }
+while read -r model; do
+  [[ "$model" == "*" ]] && model="unlisted-model"
+  want "model-call $model" "$(model_call false "$model" | tail -1)" 200
+done <<< "$MODELS"
+contains model-stream "$(model_call true unlisted-model)" '"type":"message_stop"'
 # ADR-0010: LiteLLM must see the caller's own key.
 contains model-call-forwards-key "$(docker logs "${NAME}-up" 2>&1 | grep '"path":"/v1/messages"' | head -1)" '"x-api-key":"sk-caller"'
 
@@ -110,6 +124,9 @@ contains model-call-forwards-bearer "$(model_auth "$AGENT" -H 'authorization: Be
 playground="$(model_auth "$CONSOLE" -u admin:check-password -H 'x-api-key: sk-playground')"
 contains playground-forwards-key "$playground" '"x-api-key":"sk-playground"'
 lacks playground-drops-console-login "$playground" 'Basic '
+# The scheme name is case-insensitive.
+lacks playground-drops-lowercase-login "$(model_auth "$CONSOLE" -H 'x-api-key: sk-playground' \
+  -H "authorization: basic $(printf 'admin:check-password' | base64)")" 'basic '
 
 # ── MCP ───────────────────────────────────────────────────────────────────────
 mcp() { # body [curl args...]

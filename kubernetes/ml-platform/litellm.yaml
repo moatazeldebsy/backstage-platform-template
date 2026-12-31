@@ -133,7 +133,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: litellm
-          # Pinned, not :latest — same convention as agentgateway v1.5.0 and
+          # Pinned, not :latest — same convention as agentgateway v1.9.0 and
           # ollama 0.13.0. A proxy that silently changes version changes both
           # its provider compatibility and its cost-tracking behavior.
           # v1.102.0 does not exist as a published tag — verified against the

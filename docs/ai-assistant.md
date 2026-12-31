@@ -282,7 +282,7 @@ in `scripts/lib.sh`, writes the list.
 | An AI page is missing from the sidebar | Run `./scripts/bootstrap-ai.sh`, then `--start-backstage`. If `app-config.ai.yaml` doesn't exist, run either bootstrap script to generate it |
 | "AI assistant did not respond (no session created)" | `kubectl get po -n kagent`; `curl http://kagent.idp.local/api/sessions` |
 | Agents answer with a 401 / "authentication" error | The `kagent-litellm` key is missing or was deleted from LiteLLM. Re-run `./scripts/bootstrap-ai.sh` to mint it again |
-| "No description available" on agent tools | A tool in the agent's `toolNames` isn't served by any healthy gateway target. Check `kubectl logs -n ml-platform deploy/ai-gateway` and <http://ai-gateway.idp.local/ui> |
+| "No description available" on agent tools | A tool in the agent's `toolNames` isn't served by any healthy gateway target. Check `kubectl logs -n ml-platform deploy/ai-gateway` and <http://ai-gateway.idp.local/ui> (needs a [login](local-setup.md)) |
 | "No metrics found for …" | The service has no `ServiceMonitor`, or Prometheus hasn't discovered it (`http://prometheus.idp.local/targets`) |
 | AI Search returns 503 | `VOYAGE_API_KEY` missing; add it and restart Backstage |
 | AI Observability shows no data | Work outwards: Langfuse pods (`-l app.kubernetes.io/instance=langfuse`), then the project keys directly, then through `/api/proxy/langfuse` |

@@ -191,7 +191,7 @@ data:
         transformations:
           request:
             set:
-              authorization: 'request.headers["authorization"].startsWith("Basic ") ? null : request.headers["authorization"]'
+              authorization: 'request.headers["authorization"].lowerAscii().startsWith("basic ") ? null : request.headers["authorization"]'
         cors:
           # Only this origin. allowOrigins accepts "*", and this endpoint has no
           # inbound auth yet, so a wildcard would let any page the browser visits
@@ -250,7 +250,7 @@ data:
         transformations:
           request:
             set:
-              authorization: 'request.headers["authorization"].startsWith("Basic ") ? null : request.headers["authorization"]'
+              authorization: 'request.headers["authorization"].lowerAscii().startsWith("basic ") ? null : request.headers["authorization"]'
         cors:
           allowOrigins:
             - http://ai-gateway.idp.local
