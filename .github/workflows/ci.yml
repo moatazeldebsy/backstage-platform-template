@@ -72,6 +72,7 @@ jobs:
       scripts: ${{ steps.filter.outputs.scripts }}
       platform-outputs: ${{ steps.filter.outputs.platform-outputs }}
       slo: ${{ steps.filter.outputs.slo }}
+      ai-gateway: ${{ steps.filter.outputs.ai-gateway }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -103,7 +104,7 @@ jobs:
           # A change to the workflow itself re-runs everything.
           if grep -qx '.github/workflows/ci.yml' <<<"$files"; then
             echo "ci.yml changed — running all jobs."
-            for k in go-service cli helm k8s kagent backstage catalog techdocs terraform python-obs contract-mcp mcp-common mcp-servers scripts platform-outputs slo; do
+            for k in go-service cli helm k8s kagent backstage catalog techdocs terraform python-obs contract-mcp mcp-common mcp-servers scripts platform-outputs slo ai-gateway; do
               echo "$k=true" >> "$GITHUB_OUTPUT"
             done
             exit 0
@@ -182,6 +183,7 @@ jobs:
             # Sloth sources, their committed output, and the script that
             # regenerates one from the other.
             echo "slo=$(match '^(observability/slo/|scripts/generate-slo-rules\.sh$)')"
+            echo "ai-gateway=$(match '^(kubernetes/ml-platform/ai-gateway\.yaml$|scripts/check-ai-gateway\.sh$|scripts/testdata/)')"
           } >> "$GITHUB_OUTPUT"
 
   # backstage/catalog/ matched no filter at all, so a PR touching only
@@ -804,6 +806,20 @@ jobs:
 
       - name: Check generated SLO rules against their Sloth sources
         run: ./scripts/generate-slo-rules.sh --check
+
+  # kubeconform can't see inside the gateway's ConfigMap, and a wrong setting
+  # there still starts cleanly. This runs that config against a fake upstream.
+  ai-gateway-check:
+    needs: changes
+    if: needs.changes.outputs.ai-gateway == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Check the AI Gateway config in Docker
+        run: ./scripts/check-ai-gateway.sh
 
   mcp-telemetry-drift:
     needs: changes
