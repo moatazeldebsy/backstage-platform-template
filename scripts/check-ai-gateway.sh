@@ -94,6 +94,9 @@ refused() { # name status
   if [[ "$2" != "200" ]]; then echo "ok   $1"; else echo "FAIL $1: got 200, want anything else"; FAILED=1; fi
 }
 
+# What the fake upstream received, one JSON line per request.
+upstream_requests() { docker exec "${NAME}-up" wget -qO- http://127.0.0.1:4000/requests; }
+
 # ── Model calls ───────────────────────────────────────────────────────────────
 model_call() { # stream? model
   curl -s -m 10 -w '\n%{http_code}' "$AGENT/v1/messages" -H 'content-type: application/json' \
@@ -109,9 +112,9 @@ while read -r model; do
 done <<< "$MODELS"
 contains model-stream "$(model_call true unlisted-model)" '"type":"message_stop"'
 # ADR-0010: LiteLLM must see the caller's own key.
-contains model-call-forwards-key "$(docker logs "${NAME}-up" 2>&1 | grep '"path":"/v1/messages"' | head -1)" '"x-api-key":"sk-caller"'
+contains model-call-forwards-key "$(upstream_requests | grep '"path":"/v1/messages"' | head -1)" '"x-api-key":"sk-caller"'
 
-last_call() { docker logs "${NAME}-up" 2>&1 | grep "\"path\":\"$1\"" | tail -1; } # path
+last_call() { upstream_requests | grep "\"path\":\"$1\"" | tail -1; } # path
 model_auth() { # base-url [curl args...]
   local base="$1"; shift
   curl -s -m 10 -o /dev/null "$base/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
@@ -140,7 +143,7 @@ SESSION="$(tr -d '\r' < "$WORK/headers" | awk 'tolower($1)=="mcp-session-id:"{pr
 contains mcp-tools "$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -H "mcp-session-id: $SESSION")" '"allowed_tool"'
 mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"allowed_tool","arguments":{}}}' \
   -H "mcp-session-id: $SESSION" -u admin:check-password -o /dev/null
-lacks mcp-drops-console-login "$(docker logs "${NAME}-up" 2>&1 | grep '"tool":"allowed_tool"' | tail -1)" 'Basic '
+lacks mcp-drops-console-login "$(upstream_requests | grep '"tool":"allowed_tool"' | tail -1)" 'Basic '
 
 # ── Console ───────────────────────────────────────────────────────────────────
 # Its API can change the gateway's config (storage.mode: hybrid), so agents must

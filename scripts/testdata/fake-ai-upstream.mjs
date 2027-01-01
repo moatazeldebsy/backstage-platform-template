@@ -1,7 +1,10 @@
 // Fake upstream for scripts/check-ai-gateway.sh: an MCP server on /mcp and an
 // Anthropic API on /v1/messages, on every port in PORTS. Any other path is a 404,
-// so a wrong base URL fails the check. Logs one JSON line per request.
+// so a wrong base URL fails the check. GET /requests returns the requests so far,
+// one JSON line each.
 import http from 'node:http';
+
+const requests = [];
 
 const tools = ['allowed_tool', 'forbidden_tool'].map(name => ({
   name, description: name, inputSchema: { type: 'object', properties: {} },
@@ -43,13 +46,14 @@ function messages(res, msg) {
 }
 
 function handle(req, res) {
+  if (req.url === '/requests') return res.end(requests.join('\n'));
   let body = '';
   req.on('data', chunk => { body += chunk; });
   req.on('end', () => {
     let msg = {};
-    try { msg = JSON.parse(body || '{}'); } catch { /* logged without a method */ }
+    try { msg = JSON.parse(body || '{}'); } catch { /* recorded without a method */ }
     const h = req.headers;
-    console.log(JSON.stringify({
+    requests.push(JSON.stringify({
       path: req.url, method: msg.method, tool: msg.params?.name, authorization: h.authorization,
       'x-agent-id': h['x-agent-id'], 'x-backstage-user': h['x-backstage-user'], 'x-api-key': h['x-api-key'],
     }));
