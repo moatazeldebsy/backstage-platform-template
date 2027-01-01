@@ -699,18 +699,29 @@ Both are **spec versions** as registered, not image tags. Before syncing, a Job 
 
 Register the new spec before the sync, or every run is NOT CHECKED. The default in-memory store also forgets all versions when the contract server restarts. Bump `info.version` whenever the API changes: registering a changed spec under the same version overwrites the baseline.
 
+`fromVersion` must be the version that is **running**, not the latest one registered: after a blocked run the registry already holds the new version, and comparing it with itself passes. This step reads it from the deployed service, and stops a changed spec that kept its version:
+
 ```yaml
 - name: Register the new spec and pass both versions to the PreSync gate
   run: |
+    set -euo pipefail
     SERVER=http://contract-mcp-server.idp.local
-    # Read the latest version before registering the new one. Empty on the first run.
-    FROM=$(curl -s $SERVER/api/contracts/$SERVICE | jq -r '.version // empty')
+    NAMESPACE=services
     TO=$(jq -r .info.version openapi.json)
-    curl -sf -X POST $SERVER/api/contracts/$SERVICE/$TO \
+    FROM=   # stays empty on the first deploy
+    if [ -n "$(kubectl get svc "$SERVICE" -n "$NAMESPACE" --ignore-not-found -o name)" ]; then
+      kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/$SERVICE:80/proxy/openapi.json" > deployed.json
+      FROM=$(jq -r .info.version deployed.json)
+      if [ "$FROM" = "$TO" ] && ! jq -e --slurpfile new openapi.json '. == $new[0]' deployed.json > /dev/null; then
+        echo "The spec changed but info.version is still $TO. Bump it." >&2
+        exit 1
+      fi
+    fi
+    curl -sf -X POST "$SERVER/api/contracts/$SERVICE/$TO" \
       -H "Content-Type: application/json" --data-binary @openapi.json
-    helm upgrade $SERVICE helm/service-template \
-      --set-string contractCheck.fromVersion=$FROM \
-      --set-string contractCheck.toVersion=$TO \
+    helm upgrade "$SERVICE" helm/service-template \
+      --set-string contractCheck.fromVersion="$FROM" \
+      --set-string contractCheck.toVersion="$TO" \
       --set contractCheck.checkBreaking=true
 ```
 
