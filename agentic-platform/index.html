@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">Agentic Development Platform (ADP) | Internal Developer Platform</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://moatazeldebsy.github.io/backstage-platform-template/agentic-platform/"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Agentic Development Platform (ADP) | Internal Developer Platform"><meta data-rh="true" name="description" content="ADP turns the AI layer (AI Assistant) from a chat assistant"><meta data-rh="true" property="og:description" content="ADP turns the AI layer (AI Assistant) from a chat assistant"><link data-rh="true" rel="canonical" href="https://moatazeldebsy.github.io/backstage-platform-template/agentic-platform/"><link data-rh="true" rel="alternate" href="https://moatazeldebsy.github.io/backstage-platform-template/agentic-platform/" hreflang="en"><link data-rh="true" rel="alternate" href="https://moatazeldebsy.github.io/backstage-platform-template/agentic-platform/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Agentic Development Platform","item":"https://moatazeldebsy.github.io/backstage-platform-template/agentic-platform"}]}</script><link rel="stylesheet" href="/backstage-platform-template/assets/css/styles.de2f5143.css">
-<script src="/backstage-platform-template/assets/js/runtime~main.cecd5736.js" defer="defer"></script>
-<script src="/backstage-platform-template/assets/js/main.e04914f9.js" defer="defer"></script>
+<script src="/backstage-platform-template/assets/js/runtime~main.29d3e306.js" defer="defer"></script>
+<script src="/backstage-platform-template/assets/js/main.14640718.js" defer="defer"></script>
 </head>
 <body>
 <svg style="display: none;"><defs>
@@ -31,6 +31,10 @@ Which actions need approval is set in <code>kubernetes/kagent/policies/configmap
 except the PR-only ones). Only Backstage can record a decision: approval-service
 requires a <a class="" href="/backstage-platform-template/agent-approvals/#decider-token">decider token</a> that agents and MCP
 servers don&#x27;t have. Every decision is written to the audit log.</p>
+<p>Each agent can use only the tools in its own signed token, and the name that
+approvals and the audit log record comes from that token. To add an agent, or to
+renew or revoke a token, see
+<a class="" href="/backstage-platform-template/design/adr-0011-ai-gateway-agent-identity/#operating-it">ADR-0011</a>.</p>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="kagent-or-langgraph">KAgent or LangGraph<a href="#kagent-or-langgraph" class="hash-link" aria-label="Direct link to KAgent or LangGraph" title="Direct link to KAgent or LangGraph" translate="no">​</a></h2>
 <p>Both are available and they don&#x27;t compete:</p>
 <table><thead><tr><th></th><th>KAgent</th><th>LangGraph</th></tr></thead><tbody><tr><td>Defined as</td><td>Kubernetes resources (<code>kind: Agent</code>)</td><td>Application code you own</td></tr><tr><td>Owned by</td><td>The platform team</td><td>The service team</td></tr><tr><td>Reach for it when</td><td>A prompt plus tools is enough</td><td>The agent must loop, branch, or hold state</td></tr></tbody></table>
