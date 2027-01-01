@@ -234,3 +234,30 @@ describe('IdpPermissionPolicy — claude-metrics.dashboard.read', () => {
     expect((await policy.handle(makeQuery('catalog.entity.read'), user)).result).not.toBe(AuthorizeResult.DENY);
   });
 });
+
+// ── Kubernetes proxy (platform team only) ─────────────────────────────────────
+
+// The proxy acts with Backstage's own service account, so whoever may use it
+// could write an agent's token Secret past the scaffolder's checks.
+describe('IdpPermissionPolicy — kubernetes', () => {
+  const PROXY = 'kubernetes.proxy';
+  const sam = makeUser('user:default/sam', ['group:default/backend-team']);
+
+  it.each([
+    ['guests', makeUser('user:default/guest')],
+    ['callers without a user', undefined],
+    ['other signed-in users', sam],
+  ])('denies the proxy to %s', async (_label, user) => {
+    expect((await policy.handle(makeQuery(PROXY), user)).result).toBe(AuthorizeResult.DENY);
+  });
+
+  it('allows the proxy to the platform team', async () => {
+    const user = makeUser('user:default/bob', [PLATFORM_ADMIN_GROUP]);
+    expect((await policy.handle(makeQuery(PROXY), user)).result).toBe(AuthorizeResult.ALLOW);
+  });
+
+  it.each(['kubernetes.clusters.read', 'kubernetes.resources.read'])('leaves %s to everyone', async name => {
+    expect((await policy.handle(makeQuery(name), sam)).result).toBe(AuthorizeResult.ALLOW);
+    expect((await policy.handle(makeQuery(name), makeUser('user:default/guest'))).result).toBe(AuthorizeResult.ALLOW);
+  });
+});

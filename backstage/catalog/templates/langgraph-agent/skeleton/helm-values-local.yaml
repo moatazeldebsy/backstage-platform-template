@@ -74,9 +74,9 @@ env:
         key: LITELLM_VIRTUAL_KEY
         optional: true
   # Sent as the Authorization header to the AI Gateway, which shows this app the
-  # tools its token lists. Issued by the template into <name>-gateway-token
-  # (synced from Secrets Manager on AWS). optional: true so the pod still starts
-  # without it, with no tools; restart it once the Secret exists.
+  # tools its token lists. Issued by the template into <name>-gateway-token.
+  # optional: true so the pod still starts without it, with no tools; restart it
+  # once the Secret exists.
   - name: MCP_GATEWAY_AUTHORIZATION
     valueFrom:
       secretKeyRef:

@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as path from 'path';
+
 import type { ActionContext } from '@backstage/plugin-scaffolder-node';
 
 // execFile is promisify()'d in the module under test, so the mock must follow
@@ -22,12 +25,14 @@ jest.mock('../secureTempFile', () => ({
 
 const mockApplyAgentToken = jest.fn();
 const mockAssertAgentNameFree = jest.fn();
+const mockAssertNoAgentToken = jest.fn();
 jest.mock('../agentToken', () => ({
   applyAgentToken: (...args: any[]) => mockApplyAgentToken(...args),
   assertAgentNameFree: (...args: any[]) => mockAssertAgentNameFree(...args),
+  assertNoAgentToken: (...args: any[]) => mockAssertNoAgentToken(...args),
 }));
 
-import { createDeployAgentAction } from '../idpDeployAgent';
+import { createCheckAgentNameAction, createDeployAgentAction } from '../idpDeployAgent';
 
 function makeCtx(input: Record<string, unknown>) {
   const outputs: Record<string, unknown> = {};
@@ -152,15 +157,41 @@ describe('idp:deploy-agent', () => {
     expect(mockApplyAgentToken).not.toHaveBeenCalled();
     expect(created()).toBe(false);
   });
+});
 
-  // An app's gateway token carries its service name.
-  it('refuses the name of a service in services-dev', async () => {
-    mockExecFile.mockImplementation((_cmd: string, args: string[], _opts: any, cb: any) =>
-      cb(null, { stdout: args.includes('services') ? 'service/orders\n' : '', stderr: '' }),
+describe('idp:check-agent-name', () => {
+  const action = createCheckAgentNameAction();
+
+  beforeEach(() => {
+    mockAssertAgentNameFree.mockReset().mockResolvedValue(undefined);
+    mockAssertNoAgentToken.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('accepts a free name', async () => {
+    await action.handler(makeCtx({ name: 'my-agent' }).ctx);
+    expect(mockAssertAgentNameFree).toHaveBeenCalledWith('my-agent');
+    expect(mockAssertNoAgentToken).toHaveBeenCalledWith('my-agent');
+  });
+
+  it('refuses a taken name', async () => {
+    mockAssertAgentNameFree.mockRejectedValue(new Error('already exists'));
+    await expect(action.handler(makeCtx({ name: 'taken' }).ctx)).rejects.toThrow('already exists');
+  });
+
+  it('refuses a name with a leftover token', async () => {
+    mockAssertNoAgentToken.mockRejectedValue(new Error('left over'));
+    await expect(action.handler(makeCtx({ name: 'old' }).ctx)).rejects.toThrow('left over');
+  });
+
+  it('runs before the template mints a key or publishes a repo', () => {
+    const template = fs.readFileSync(
+      path.resolve(__dirname, '../../../../../../catalog/templates/ai-agent-kagent/template.yaml'),
+      'utf8',
     );
-    const { ctx } = makeCtx({ name: 'orders', description: 'test agent' });
-    await expect(action.handler(ctx)).rejects.toThrow(/service named 'orders' already exists/);
-    expect(mockApplyAgentToken).not.toHaveBeenCalled();
-    expect(created()).toBe(false);
+    const actions = [...template.matchAll(/^ +action: (\S+)$/gm)].map(m => m[1]);
+    const check = actions.indexOf('idp:check-agent-name');
+    expect(check).toBeGreaterThanOrEqual(0);
+    expect(check).toBeLessThan(actions.indexOf('idp:provision-litellm-key'));
+    expect(check).toBeLessThan(actions.indexOf('publish:github'));
   });
 });

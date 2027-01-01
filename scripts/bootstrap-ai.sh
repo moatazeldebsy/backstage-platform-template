@@ -1538,6 +1538,10 @@ info "Granting Backstage write access in ml-platform..."
 kubectl apply -f "${REPO_ROOT}/kubernetes/backstage/rbac-mlplatform.yaml"
 check "Backstage ml-platform RBAC applied"
 
+# Before Backstage may create Secrets in kagent: this adopts a key it finds there,
+# so nobody else may be able to put one in place first.
+_ensure_agent_signing_key || die "Could not prepare the agent token signing key. See the error above, then re-run."
+
 # Same problem one namespace over: the ai-agent-kagent and mcp-server templates
 # apply Agent/MCPServer CRs into kagent, which the read-only base ClusterRole
 # does not allow. Applied here rather than with the KAgent install because it
@@ -1548,12 +1552,15 @@ check "Backstage kagent RBAC applied"
 
 # Locally, idp:provision-litellm-key stores each minted key as a Secret in
 # services-dev, which the base ClusterRole cannot write. On AWS the key goes to
-# Secrets Manager, so EKS gets no Secret access.
-if [[ "$DEPLOY_MODE" != "aws" ]]; then
-  info "Granting Backstage Secret write access in services-dev..."
+# Secrets Manager, so there Backstage may only create Secrets, for the gateway
+# tokens of idp:provision-agent-token.
+info "Granting Backstage Secret write access in services-dev..."
+if [[ "$DEPLOY_MODE" == "aws" ]]; then
+  kubectl apply -f "${REPO_ROOT}/aws/backstage/rbac-gateway-tokens.yaml"
+else
   kubectl apply -f "${REPO_ROOT}/local/backstage/rbac-litellm-keys.yaml"
-  check "Backstage services-dev Secret RBAC applied"
 fi
+check "Backstage services-dev Secret RBAC applied"
 
 # Repair any helm releases stuck in `pending-*` state from a prior interrupted
 # run. Helm refuses subsequent upgrades with "another operation in progress"
@@ -2165,7 +2172,6 @@ timer_end "3a-ter. LiteLLM"
 # /mcp without the secret, whichever parts this run installs.
 timer_start "3a-quater. AI Gateway auth"
 info "Preparing the AI Gateway's keys and secrets..."
-_ensure_agent_signing_key || die "Could not prepare the agent token signing key. See the error above, then re-run."
 _ensure_gateway_secret || die "Could not prepare the AI Gateway's MCP secret. See the error above, then re-run."
 # Otherwise step 6 restarts them, once their images are pushed.
 if [[ "$SKIP_MCP" == "true" ]]; then

@@ -261,23 +261,6 @@ spec:
       input:
         platformRepo: moatazeldebsy/backstage-platform-template
 
-    # The app's own token for the AI Gateway's MCP tools, limited to the ones
-    # listed here. Stored like the LiteLLM key below: a Secret in services-dev
-    # locally, Secrets Manager plus the ExternalSecret in the platform PR on AWS.
-    # First, because it refuses a name that belongs to an agent.
-    - id: provision-gateway-token
-      name: Issue AI Gateway token
-      action: idp:provision-agent-token
-      if: ${{ parameters.provisionGatewayToken }}
-      input:
-        serviceName: ${{ parameters.name }}
-        tools:
-          - catalog_search
-          - get_service_metrics
-          - list_deployments
-          - list_apps
-          - get_app_health
-
     # The AI Gateway forwards the caller's own key and LiteLLM checks it
     # (ADR-0010), so the service needs a virtual key of its own. Locally the
     # action writes the <name>-litellm-key Secret into services-dev; on AWS it
@@ -329,6 +312,22 @@ spec:
           # Where the publish job pushes for AWS (see provision-ecr).
           ecrRepository: ${{ (parameters.clusterName or 'idp-mvp') + '/' + parameters.name }}
           awsRegion: ${{ parameters.awsRegion or 'us-east-1' }}
+
+    # The app's own token for the AI Gateway's MCP tools, as a Secret in
+    # services-dev. It is never replaced, so a name that has one is refused: after
+    # the steps that can fail, so a retry finds none, but before the repo exists.
+    - id: provision-gateway-token
+      name: Issue AI Gateway token
+      action: idp:provision-agent-token
+      if: ${{ parameters.provisionGatewayToken }}
+      input:
+        serviceName: ${{ parameters.name }}
+        tools:
+          - catalog_search
+          - get_service_metrics
+          - list_deployments
+          - list_apps
+          - get_app_health
 
     - id: publish
       name: Publish to GitHub
@@ -405,8 +404,6 @@ spec:
           # Renders secrets/litellm-key.yaml (an ExternalSecret) only for AWS
           # scaffolds that minted a key.
           litellmKey: ${{ parameters.provisionLitellmKey and parameters.modelBackend !== 'ollama' }}
-          # The same for secrets/gateway-token.yaml.
-          gatewayToken: ${{ parameters.provisionGatewayToken }}
           deployTarget: ${{ parameters.deployTarget }}
           # Full ECR URI from the provision-ecr step. That step is guarded on
           # deployTarget == 'aws', so this renders empty for a local scaffold —

@@ -4,7 +4,7 @@ import { createTemplateAction } from '@backstage/plugin-scaffolder-node';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
-import { applyAgentToken, assertAgentNameFree } from './agentToken';
+import { applyAgentToken, assertAgentNameFree, assertNoAgentToken } from './agentToken';
 import { ensureKubeconfig, kubeEnv } from './kubeconfig';
 import { writeSecureTempFile, cleanupSecureTempDir } from './secureTempFile';
 
@@ -102,6 +102,24 @@ function resolveModelConfig(modelProvider: string, model: string): string {
   return 'claude-haiku';
 }
 
+// The checks idp:deploy-agent makes, for a template to run before it publishes.
+export function createCheckAgentNameAction() {
+  return createTemplateAction({
+    id: 'idp:check-agent-name',
+    description: 'Fail if the name of a new KAgent Agent is reserved or taken, or has a gateway token left over.',
+    schema: {
+      input: {
+        name: z => z.string().describe('Agent name'),
+      },
+    },
+
+    async handler(ctx) {
+      await assertAgentNameFree(ctx.input.name);
+      await assertNoAgentToken(ctx.input.name);
+    },
+  });
+}
+
 export function createDeployAgentAction() {
   return createTemplateAction({
     id: 'idp:deploy-agent',
@@ -157,15 +175,6 @@ export function createDeployAgentAction() {
 
       // The agent's token carries its name, so the name must be nobody else's.
       await assertAgentNameFree(name);
-      // Apps in services-dev have tokens too (idp:provision-agent-token).
-      const { stdout: service } = await execFileAsync(
-        'kubectl',
-        ['get', 'services', '-n', 'services-dev', '-l', `backstage.io/kubernetes-id=${name}`, '-o', 'name'],
-        { env: kubeEnv, timeout: 30_000 },
-      );
-      if (service.trim()) {
-        throw new Error(`A service named '${name}' already exists. Choose another name.`);
-      }
 
       const toolNames = agentToolNames({ enableCatalogSearch, enableMetrics, enableScaffolding });
       if (toolNames.length) {
@@ -200,7 +209,7 @@ export const idpDeployAgentModule = createBackendModule({
     env.registerInit({
       deps: { scaffolder: scaffolderActionsExtensionPoint },
       async init({ scaffolder }) {
-        scaffolder.addActions(createDeployAgentAction());
+        scaffolder.addActions(createCheckAgentNameAction(), createDeployAgentAction());
       },
     });
   },

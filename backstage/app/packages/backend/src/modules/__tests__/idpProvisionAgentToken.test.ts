@@ -1,21 +1,14 @@
+import * as fs from 'fs';
+import * as path from 'path';
+
 import type { ActionContext } from '@backstage/plugin-scaffolder-node';
 
 const mockApplyAgentToken = jest.fn();
-const mockAssertAgentNameFree = jest.fn();
-const mockSignAgentToken = jest.fn();
 jest.mock('../agentToken', () => ({
   applyAgentToken: (...args: any[]) => mockApplyAgentToken(...args),
-  assertAgentNameFree: (...args: any[]) => mockAssertAgentNameFree(...args),
-  signAgentToken: (...args: any[]) => mockSignAgentToken(...args),
-}));
-jest.mock('../kubeconfig', () => ({ ensureKubeconfig: jest.fn(), kubeEnv: {} }));
-
-const mockProvisionAwsSecret = jest.fn();
-jest.mock('../idpProvisionSecret', () => ({
-  provisionAwsSecret: (...args: any[]) => mockProvisionAwsSecret(...args),
 }));
 
-import { createProvisionAgentTokenAction } from '../idpProvisionAgentToken';
+import { APP_TOOLS, createProvisionAgentTokenAction } from '../idpProvisionAgentToken';
 
 function makeCtx(input: Record<string, unknown>) {
   const outputs: Record<string, unknown> = {};
@@ -33,57 +26,42 @@ const ORIGINAL_ENV = process.env;
 
 describe('idp:provision-agent-token', () => {
   const action = createProvisionAgentTokenAction();
-  const input = { serviceName: 'my-app', tools: ['catalog_search'] };
 
   beforeEach(() => {
-    jest.resetAllMocks();
-    process.env = { ...ORIGINAL_ENV };
-    mockSignAgentToken.mockReturnValue('header.claims.signature');
-    mockProvisionAwsSecret.mockResolvedValue({ secretArn: 'arn:aws:secretsmanager:x' });
+    mockApplyAgentToken.mockReset().mockResolvedValue(undefined);
   });
   afterAll(() => {
     process.env = ORIGINAL_ENV;
   });
 
-  it('writes the Secret into services-dev locally', async () => {
-    const { ctx, outputs } = makeCtx(input);
-    await action.handler(ctx);
-    expect(mockAssertAgentNameFree).toHaveBeenCalledWith('my-app');
-    expect(mockApplyAgentToken).toHaveBeenCalledWith('my-app', ['catalog_search'], 'services-dev');
-    expect(mockProvisionAwsSecret).not.toHaveBeenCalled();
-    expect(outputs).toEqual({ secretStorageLocation: 'local-secret:services-dev/my-app-gateway-token' });
-  });
-
-  it('writes the header value to Secrets Manager on AWS, and logs no token', async () => {
-    process.env = { ...ORIGINAL_ENV, NODE_ENV: 'production' };
-    const { ctx, outputs } = makeCtx(input);
-    await action.handler(ctx);
-    expect(mockProvisionAwsSecret).toHaveBeenCalledWith(
-      expect.objectContaining({
-        secretPath: 'idp-mvp/services/my-app/MCP_GATEWAY_AUTHORIZATION',
-        secretValue: 'Bearer header.claims.signature',
-      }),
-    );
-    expect(mockApplyAgentToken).not.toHaveBeenCalled();
-    expect(outputs).toEqual({ secretStorageLocation: 'arn:aws:secretsmanager:x' });
-    expect(JSON.stringify((ctx.logger.info as jest.Mock).mock.calls)).not.toContain('header.claims');
-  });
-
-  it.each(['production', 'test'])('issues nothing for a name that is taken (NODE_ENV=%s)', async env => {
+  it.each(['production', 'test'])('writes the Secret into services-dev (NODE_ENV=%s)', async env => {
     process.env = { ...ORIGINAL_ENV, NODE_ENV: env };
-    mockAssertAgentNameFree.mockRejectedValue(new Error("'cost-agent' is reserved"));
-    const { ctx } = makeCtx({ ...input, serviceName: 'cost-agent' });
-    await expect(action.handler(ctx)).rejects.toThrow(/reserved/);
-    expect(mockSignAgentToken).not.toHaveBeenCalled();
+    const { ctx, outputs } = makeCtx({ serviceName: 'my-app', tools: ['catalog_search'] });
+    await action.handler(ctx);
+    expect(mockApplyAgentToken).toHaveBeenCalledWith('my-app', ['catalog_search'], 'services-dev');
+    expect(outputs).toEqual({ secretStorageLocation: 'services-dev/my-app-gateway-token' });
+  });
+
+  // Any signed-in user can register a template that calls this action.
+  it.each(['scaffold_service', 'sync_app', '*'])('refuses the tool %s', async tool => {
+    const { ctx } = makeCtx({ serviceName: 'my-app', tools: ['catalog_search', tool] });
+    await expect(action.handler(ctx)).rejects.toThrow(`Apps can't have these tools: ${tool}.`);
     expect(mockApplyAgentToken).not.toHaveBeenCalled();
   });
 
-  it('fails when signing fails', async () => {
-    process.env = { ...ORIGINAL_ENV, NODE_ENV: 'production' };
-    mockSignAgentToken.mockImplementation(() => {
-      throw new Error('AGENT_TOKEN_SIGNING_KEY is not set');
-    });
-    await expect(action.handler(makeCtx(input).ctx)).rejects.toThrow(/AGENT_TOKEN_SIGNING_KEY/);
-    expect(mockProvisionAwsSecret).not.toHaveBeenCalled();
+  it('allows exactly the tools the LangGraph template asks for', () => {
+    const template = fs.readFileSync(
+      path.resolve(__dirname, '../../../../../../catalog/templates/langgraph-agent/template.yaml'),
+      'utf8',
+    );
+    const step = /action: idp:provision-agent-token[\s\S]*?tools:\n((?: +- \w+\n)+)/.exec(template)!;
+    expect([...step[1].matchAll(/- (\w+)/g)].map(m => m[1]).sort()).toEqual([...APP_TOOLS].sort());
+  });
+
+  it('fails when the token cannot be written', async () => {
+    mockApplyAgentToken.mockRejectedValue(new Error('AGENT_TOKEN_SIGNING_KEY is not set'));
+    const { ctx, outputs } = makeCtx({ serviceName: 'my-app', tools: ['catalog_search'] });
+    await expect(action.handler(ctx)).rejects.toThrow(/AGENT_TOKEN_SIGNING_KEY/);
+    expect(outputs).toEqual({});
   });
 });

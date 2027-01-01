@@ -55,6 +55,10 @@ export function signAgentToken(name: string, tools: string[], ttlSeconds = YEAR_
   if (name === CONTROLLER) {
     throw new Error(`'${CONTROLLER}' is reserved.`);
   }
+  // The MCP servers cut it there for approvals and the audit log.
+  if (name.length > 64) {
+    throw new Error(`The name in a token can have 64 characters at most, '${name}' has ${name.length}.`);
+  }
   // The gateway shows no tools to a token with any other shape.
   if (!Array.isArray(tools) || !tools.every(t => typeof t === 'string')) {
     throw new Error('tools must be a list of names.');
@@ -87,10 +91,30 @@ function assertDnsLabel(name: string): void {
   }
 }
 
-/** Signs a token for `name` and writes it to the Secret `<name>-gateway-token`. */
-export async function applyAgentToken(name: string, tools: string[], namespace: string): Promise<void> {
+type TokenNamespace = 'kagent' | 'services-dev';
+
+/** What to do about a token that exists. Backstage may not read or replace it. */
+function tokenExistsError(name: string, namespace: TokenNamespace): Error {
+  const [owner, check] =
+    namespace === 'kagent'
+      ? ['agent', `kubectl get agents.kagent.dev ${name} -n kagent`]
+      : ['app', `kubectl get deployments -n services-dev -l backstage.io/kubernetes-id=${name}`];
+  return new Error(
+    `Secret ${namespace}/${name}-gateway-token already exists, and is never replaced: an ${owner} may be using it. ` +
+      `Choose another name. If it is left over from an earlier attempt or a deleted ${owner}, ask the platform team to ` +
+      `make sure that no ${owner} named '${name}' exists (${check}), then to run: ` +
+      `kubectl delete secret ${name}-gateway-token -n ${namespace}`,
+  );
+}
+
+/**
+ * Signs a token for the agent (kagent) or app (services-dev) `name` and writes it
+ * to a new Secret, `<name>-gateway-token`. An app's token says `app:<name>`, so
+ * it can't pass for the agent of that name.
+ */
+export async function applyAgentToken(name: string, tools: string[], namespace: TokenNamespace): Promise<void> {
   assertDnsLabel(name);
-  const authorization = `Bearer ${signAgentToken(name, tools)}`;
+  const authorization = `Bearer ${signAgentToken(namespace === 'kagent' ? name : `app:${name}`, tools)}`;
   const secretName = `${name}-gateway-token`;
   // Same shape as _put_secret in bootstrap-ai.sh. --destroy uses the label.
   const secretYaml = `apiVersion: v1
@@ -106,21 +130,32 @@ data:
 `;
   await ensureKubeconfig();
   const { dir, filePath } = await writeSecureTempFile('gateway-token', 'secret.yaml', secretYaml);
-  // In kagent Backstage may only create Secrets (rbac-kagent.yaml). In services-dev
-  // a repeated scaffold replaces the token.
-  const verb = namespace === 'kagent' ? 'create' : 'apply';
   try {
-    await execFileAsync('kubectl', [verb, '-f', filePath], { env: kubeEnv, timeout: 30_000 });
+    await execFileAsync('kubectl', ['create', '-f', filePath], { env: kubeEnv, timeout: 30_000 });
   } catch (e: any) {
-    if (verb === 'create' && /AlreadyExists/.test(e.message)) {
-      throw new Error(
-        `Secret ${namespace}/${secretName} is left over from an earlier agent. Ask the platform team to delete it, then try again.`,
-      );
-    }
-    // kubectl prints the patch it tried, so the original error stays here.
+    if (/AlreadyExists/.test(e.message)) throw tokenExistsError(name, namespace);
+    // kubectl can print the Secret, so the original error stays here.
     throw new Error(`Could not write Secret ${namespace}/${secretName}: ${redactTokens(String(e.message))}`);
   } finally {
     await cleanupSecureTempDir(dir);
+  }
+}
+
+/** Throws if the Secret for the token of agent `name` exists. */
+export async function assertNoAgentToken(name: string): Promise<void> {
+  assertDnsLabel(name);
+  await ensureKubeconfig();
+  try {
+    // Backstage may not read Secrets in kagent. A dry run of create
+    // fails on an existing one just like the real create.
+    await execFileAsync(
+      'kubectl',
+      ['create', 'secret', 'generic', `${name}-gateway-token`, '-n', 'kagent', '--dry-run=server', '-o', 'name'],
+      { env: kubeEnv, timeout: 30_000 },
+    );
+  } catch (e: any) {
+    if (/AlreadyExists|already exists/.test(e.message)) throw tokenExistsError(name, 'kagent');
+    throw new Error(`Could not check for Secret kagent/${name}-gateway-token: ${e.message}`);
   }
 }
 

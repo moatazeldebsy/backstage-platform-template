@@ -22,6 +22,7 @@ jest.mock('../secureTempFile', () => ({
 import {
   applyAgentToken,
   assertAgentNameFree,
+  assertNoAgentToken,
   PLATFORM_AGENTS,
   redactTokens,
   signAgentToken,
@@ -141,16 +142,33 @@ describe('applyAgentToken', () => {
     expect(mockCleanupSecureTempDir).toHaveBeenCalledWith('/tmp/d');
   });
 
-  it('replaces the token of an app', async () => {
-    await applyAgentToken('my-app', ['a_tool'], 'services-dev');
-    expect(mockExecFile.mock.calls[0][1]).toEqual(['apply', '-f', '/tmp/d/secret.yaml']);
+  // Agents and apps can share a name; approvals and the audit log go by sub.
+  it('names an app apart from an agent', async () => {
+    await applyAgentToken('cost-agent', ['a_tool'], 'services-dev');
+    expect(mockWriteSecureTempFile.mock.calls[0][2]).toContain('  name: cost-agent-gateway-token\n  namespace: services-dev\n');
+    const value = Buffer.from(writtenData(), 'base64').toString();
+    expect(decode(value.split('.')[1]).sub).toBe('app:cost-agent');
   });
 
-  it('says what to do about a leftover Secret in kagent', async () => {
+  // The MCP servers cut the name there, so two apps could look the same in the audit log.
+  it('refuses a name over 64 characters, app: included', async () => {
+    await expect(applyAgentToken('a'.repeat(60), [], 'services-dev')).resolves.toBeUndefined();
+    await expect(applyAgentToken('a'.repeat(61), [], 'services-dev')).rejects.toThrow(/64 characters/);
+    expect(mockWriteSecureTempFile).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['kagent', 'kubectl get agents.kagent.dev x -n kagent'],
+    ['services-dev', 'kubectl get deployments -n services-dev -l backstage.io/kubernetes-id=x'],
+  ] as const)('never replaces a token in %s, and says how to recover', async (namespace, check) => {
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) =>
-      cb(new Error('Error from server (AlreadyExists): secrets "my-agent-gateway-token" already exists')),
+      cb(new Error('Error from server (AlreadyExists): secrets "x-gateway-token" already exists')),
     );
-    await expect(applyAgentToken('my-agent', [], 'kagent')).rejects.toThrow(/kagent\/my-agent-gateway-token is left over/);
+    const err = await applyAgentToken('x', [], namespace).catch(e => e);
+    expect(mockExecFile.mock.calls.map(c => c[1])).toEqual([['create', '-f', '/tmp/d/secret.yaml']]);
+    expect(err.message).toContain(`Secret ${namespace}/x-gateway-token already exists`);
+    expect(err.message).toContain(check);
+    expect(err.message).toContain(`kubectl delete secret x-gateway-token -n ${namespace}`);
   });
 
   it('writes nothing without a key', async () => {
@@ -233,5 +251,25 @@ describe('assertAgentNameFree', () => {
       cb(new Error(`error: the server doesn't have a resource type "agents"`)),
     );
     await expect(assertAgentNameFree('mine')).resolves.toBeUndefined();
+  });
+});
+
+describe('assertNoAgentToken', () => {
+  // A dry run needs only the create right.
+  it('asks with a dry run that carries no token', async () => {
+    await expect(assertNoAgentToken('mine')).resolves.toBeUndefined();
+    expect(mockExecFile.mock.calls.map(c => c[1])).toEqual([
+      ['create', 'secret', 'generic', 'mine-gateway-token', '-n', 'kagent', '--dry-run=server', '-o', 'name'],
+    ]);
+  });
+
+  it('refuses a leftover token and says how to recover', async () => {
+    mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => cb(new Error('error: failed to create secret secrets "mine-gateway-token" already exists')));
+    await expect(assertNoAgentToken('mine')).rejects.toThrow(/kubectl delete secret mine-gateway-token -n kagent/);
+  });
+
+  it('refuses when the cluster does not answer', async () => {
+    mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => cb(new Error('connection refused')));
+    await expect(assertNoAgentToken('mine')).rejects.toThrow(/connection refused/);
   });
 });

@@ -158,7 +158,7 @@ async function callGatewayTool(
   // LOCAL: the ingress (extra_hosts in docker-compose.yml). AWS: in-cluster DNS,
   // set in aws/backstage/deployment.yaml.
   const url = `${process.env.AI_GATEWAY_BASE_URL ?? 'http://ai-gateway.idp.local'}/mcp`;
-  // No Agent or app can have a name with a colon.
+  // Nobody else's name: an Agent's has no colon, and an app's token says app:<name>.
   const token = signAgentToken('backstage:contract-setup', [toolName], 300);
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,

@@ -1,0 +1,36 @@
+# Lets Backstage on EKS create Secrets in services-dev.
+#
+# idp:provision-agent-token (agentToken.ts) stores langgraph-agent's AI Gateway
+# token there as <service>-gateway-token. create only: get and patch both return
+# the Secret, and a token that exists is never replaced. A Role cannot restrict
+# create to particular names, so this covers every Secret name in services-dev.
+#
+# Applied by scripts/bootstrap-ai.sh on AWS. Locally,
+# local/backstage/rbac-litellm-keys.yaml already includes this right.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: backstage-gateway-tokens
+  namespace: services-dev
+  labels:
+    managed-by: idp-backstage
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: backstage-gateway-tokens
+  namespace: services-dev
+  labels:
+    managed-by: idp-backstage
+subjects:
+  - kind: ServiceAccount
+    name: backstage
+    namespace: backstage
+roleRef:
+  kind: Role
+  name: backstage-gateway-tokens
+  apiGroup: rbac.authorization.k8s.io
