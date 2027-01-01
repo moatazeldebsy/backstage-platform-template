@@ -45,6 +45,7 @@ check would bill continuously and take the pod down on a provider blip.
 | `ANTHROPIC_EFFORT` | `${{ values.effort }}` | `low`, `medium`, `high` or `max`. How much the model thinks before answering. Opus also accepts `xhigh`; Sonnet 4.6 rejects it with 400. |
 | `ANTHROPIC_MAX_TOKENS` | `8192` | Caps thinking **and** response text together. Raise it with effort. |
 | `SYSTEM_PROMPT` | see `src/main.py` | The service's persona and constraints. |
+| `MCP_GATEWAY_AUTHORIZATION` | from `${{ values.name }}-gateway-token` | `Bearer <token>` for the AI Gateway's MCP tools. The token lists the tools this app may use. Unset means no tools. |
 | `LANGFUSE_OTLP_ENDPOINT` | — | From `secret/langfuse-otel`. **Tracing is off whenever this is unset.** |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | — | From `secret/langfuse-otel`. |
 | `OTEL_SERVICE_NAME` | `${{ values.name }}` | Service name on the trace, and the tag the Backstage tab filters on. |

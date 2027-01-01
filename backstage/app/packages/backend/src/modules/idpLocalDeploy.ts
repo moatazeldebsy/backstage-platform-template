@@ -1,13 +1,15 @@
 import { createBackendModule } from '@backstage/backend-plugin-api';
 import { scaffolderActionsExtensionPoint } from '@backstage/plugin-scaffolder-node';
 import { createTemplateAction } from '@backstage/plugin-scaffolder-node';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { makeValidator } from '@backstage/catalog-model';
 
-const execAsync = promisify(exec);
+import { assertInput, DNS_LABEL, IMAGE_TAG } from './inputChecks';
+
+const execFileAsync = promisify(execFile);
 
 // Exec timeouts (ms). Surfaces a clear error instead of hanging the scaffolder
 // step forever when helm / kubectl / docker can't reach their endpoints.
@@ -52,13 +54,21 @@ export function createDeployLocalAction() {
         registry = 'localhost:5003',
       } = ctx.input;
 
+      assertInput('serviceName', serviceName, DNS_LABEL);
+      assertInput('namespace', namespace, DNS_LABEL);
+      assertInput('imageTag', imageTag, IMAGE_TAG);
+      // No comma: helm --set would read what follows as another value.
+      assertInput('registry', registry, /^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(\/[a-z0-9][a-z0-9._-]*)*$/);
+      // Only the charts mounted into the container. helm also takes URLs.
+      assertInput('helmChartPath', helmChartPath, /^\/helm\/[a-z0-9-]+$/);
+
       ctx.logger.info(
         `Deploying ${serviceName}:${imageTag} to Kind (namespace: ${namespace})`,
       );
 
       // Verify helm is available
       try {
-        const { stdout } = await execAsync('helm version --short', { env: kubeEnv, timeout: EXEC_TIMEOUT_FAST_MS });
+        const { stdout } = await execFileAsync('helm', ['version', '--short'], { env: kubeEnv, timeout: EXEC_TIMEOUT_FAST_MS });
         ctx.logger.info(`helm: ${stdout.trim()}`);
       } catch (e: any) {
         throw new Error(
@@ -69,8 +79,9 @@ export function createDeployLocalAction() {
 
       // Verify kubeconfig / cluster is reachable
       try {
-        const { stdout } = await execAsync(
-          'kubectl cluster-info --request-timeout=5s',
+        const { stdout } = await execFileAsync(
+          'kubectl',
+          ['cluster-info', '--request-timeout=5s'],
           { env: kubeEnv, timeout: EXEC_TIMEOUT_FAST_MS },
         );
         ctx.logger.info(`Cluster: ${stdout.split('\n')[0]}`);
@@ -88,25 +99,25 @@ export function createDeployLocalAction() {
           `--namespace ${namespace} --set image.repository=${imageRef} --set image.tag=${imageTag}`,
       );
 
-      const { stdout: helmOut, stderr: helmErr } = await execAsync(
+      const { stdout: helmOut, stderr: helmErr } = await execFileAsync(
+        'helm',
         [
-          `helm upgrade --install ${serviceName}`,
-          helmChartPath,
-          `--namespace ${namespace}`,
-          `--create-namespace`,
-          `--set image.repository=${imageRef}`,
-          `--set image.tag=${imageTag}`,
-          `--set replicaCount=1`,
-          `--set ingress.enabled=true`,
-          `--set ingress.className=nginx`,
-          `--set "ingress.hosts[0].host=${serviceName}.idp.local"`,
-          `--set "ingress.hosts[0].paths[0].path=/"`,
-          `--set "ingress.hosts[0].paths[0].pathType=Prefix"`,
-          `--set resources.requests.cpu=50m`,
-          `--set resources.requests.memory=32Mi`,
-          `--set resources.limits.cpu=200m`,
-          `--set resources.limits.memory=128Mi`,
-        ].join(' '),
+          'upgrade', '--install', serviceName, helmChartPath,
+          '--namespace', namespace,
+          '--create-namespace',
+          '--set', `image.repository=${imageRef}`,
+          '--set', `image.tag=${imageTag}`,
+          '--set', 'replicaCount=1',
+          '--set', 'ingress.enabled=true',
+          '--set', 'ingress.className=nginx',
+          '--set', `ingress.hosts[0].host=${serviceName}.idp.local`,
+          '--set', 'ingress.hosts[0].paths[0].path=/',
+          '--set', 'ingress.hosts[0].paths[0].pathType=Prefix',
+          '--set', 'resources.requests.cpu=50m',
+          '--set', 'resources.requests.memory=32Mi',
+          '--set', 'resources.limits.cpu=200m',
+          '--set', 'resources.limits.memory=128Mi',
+        ],
         { env: kubeEnv, timeout: EXEC_TIMEOUT_DEPLOY_MS },
       );
 
@@ -115,8 +126,9 @@ export function createDeployLocalAction() {
 
       // Show pod status (informational — not a blocking check)
       try {
-        const { stdout: pods } = await execAsync(
-          `kubectl get pods -n ${namespace} -l app.kubernetes.io/instance=${serviceName} --no-headers`,
+        const { stdout: pods } = await execFileAsync(
+          'kubectl',
+          ['get', 'pods', '-n', namespace, '-l', `app.kubernetes.io/instance=${serviceName}`, '--no-headers'],
           { env: kubeEnv, timeout: EXEC_TIMEOUT_FAST_MS },
         );
         ctx.logger.info(`Pod status:\n${pods || '(no pods yet — image may still be pulling)'}`);

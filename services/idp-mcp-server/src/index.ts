@@ -3,6 +3,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { register, collectDefaultMetrics } from 'prom-client';
 import { createServer } from './server.js';
 import { initTracing, shutdownTracing } from './telemetry.js';
+import { requireGateway } from './auth.js';
 
 collectDefaultMetrics();
 
@@ -28,7 +29,7 @@ app.get('/metrics', async (_req, res) => {
 // Stateless Streamable HTTP — each request gets a fresh McpServer+transport.
 // McpServer.connect() can only be called once per instance, so we must
 // construct a new one per-request.
-app.post('/mcp', express.json(), async (req, res) => {
+app.post('/mcp', requireGateway, express.json(), async (req, res) => {
   const agentId = (req.get('x-agent-id') ?? req.get('user-agent') ?? 'unknown').slice(0, 64);
   // X-Backstage-User is set by Backstage and forwarded by KAgent to MCP tool calls.
   // Bound at the HTTP boundary so the LLM cannot influence which user's memory is

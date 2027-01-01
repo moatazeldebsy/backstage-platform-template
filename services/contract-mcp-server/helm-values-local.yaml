@@ -4,7 +4,7 @@ replicaCount: 1
 
 image:
   repository: localhost:5003/contract-mcp-server
-  tag: "local"
+  tag: "0.1.0"
   pullPolicy: Always
 
 service:
@@ -73,6 +73,14 @@ env:
     value: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
   - name: K8S_API
     value: "https://kubernetes.default.svc"
+  # Shared secret the AI Gateway sends on /mcp. Optional so the pod starts
+  # without it; /mcp then answers 503.
+  - name: MCP_GATEWAY_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: mcp-gateway-auth
+        key: MCP_GATEWAY_TOKEN
+        optional: true
 
 securityContext:
   allowPrivilegeEscalation: false

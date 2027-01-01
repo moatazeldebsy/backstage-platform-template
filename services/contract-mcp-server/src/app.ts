@@ -1,6 +1,6 @@
 import express from 'express';
 import { type ContractStore } from './store.js';
-import { parseSpec, detectBreakingChanges, generateMigrationGuide, type AffectedConsumer, type BreakingChange } from './generator.js';
+import { parseSpec, detectBreakingChanges, generateMigrationGuide, type AffectedConsumer, type BreakingChange, type OpenAPISpec } from './generator.js';
 import { getAuditLog } from './audit.js';
 
 // ── Service registry helpers ──────────────────────────────────────────────
@@ -54,6 +54,11 @@ export function resolveServiceBaseUrl(
   assertWorkloadNamespace(namespace);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid port ${port}`);
   return `http://${serviceName}.${namespace}.svc.cluster.local:${port}`;
+}
+
+// The version a spec is registered under when the caller names none.
+export function specVersionOf(spec: OpenAPISpec): string {
+  return String(spec.info?.version ?? new Date().toISOString().slice(0, 10));
 }
 
 // A consumer is affected either because a path it depends on disappeared
@@ -113,14 +118,16 @@ export function createApp(
   }
 
   // POST /api/contracts/:service/:version — register a contract
+  // POST /api/contracts/:service — the same, under the spec's own info.version
   app.post(
-    '/api/contracts/:service/:version',
+    ['/api/contracts/:service/:version', '/api/contracts/:service'],
     requireApiKey,
     express.text({ type: ['application/json', 'text/plain', 'application/x-yaml', 'application/yaml'], limit: '5mb' }),
     async (req, res) => {
       try {
-        const { service, version } = req.params;
+        const { service } = req.params;
         const spec = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+        const version = req.params.version ?? specVersionOf(parseSpec(spec));
         const entry = await store.register(service, version, spec);
         res.json({ registered: true, service, version, pathCount: entry.paths.length, timestamp: entry.timestamp });
       } catch (err) {

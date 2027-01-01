@@ -31,3 +31,11 @@ spec:
   url: http://ai-gateway.ml-platform.svc.cluster.local:3000/mcp
   protocol: STREAMABLE_HTTP
   timeout: 300s
+  # Lets the controller list the tools, not call them. Each Agent's own
+  # headersFrom replaces it on that agent's calls.
+  headersFrom:
+    - name: Authorization
+      valueFrom:
+        type: Secret
+        name: kagent-controller-gateway-token
+        key: authorization

@@ -121,6 +121,14 @@ spec:
             Model calls through the AI Gateway carry the caller's own LiteLLM key, and LiteLLM
             rejects calls without one (ADR-0010). This mints a virtual key with the budget below
             and mounts it as ANTHROPIC_API_KEY. Needs the AI stack with LiteLLM (the default). Not used with the Ollama backend.
+        provisionGatewayToken:
+          title: Give this agent the platform's tools
+          type: boolean
+          default: true
+          description: >-
+            The AI Gateway shows MCP tools only to callers with a token. This issues one for five
+            read-only tools: catalog search, service metrics, deployments, and ArgoCD app list and
+            health. Without it the agent runs with no tools. Needs the AI stack.
         budgetUsd:
           title: Monthly model spend budget (USD)
           type: number
@@ -304,6 +312,22 @@ spec:
           # Where the publish job pushes for AWS (see provision-ecr).
           ecrRepository: ${{ (parameters.clusterName or 'idp-mvp') + '/' + parameters.name }}
           awsRegion: ${{ parameters.awsRegion or 'us-east-1' }}
+
+    # The app's own token for the AI Gateway's MCP tools, as a Secret in
+    # services-dev. It is never replaced, so a name that has one is refused: after
+    # the steps that can fail, so a retry finds none, but before the repo exists.
+    - id: provision-gateway-token
+      name: Issue AI Gateway token
+      action: idp:provision-agent-token
+      if: ${{ parameters.provisionGatewayToken }}
+      input:
+        serviceName: ${{ parameters.name }}
+        tools:
+          - catalog_search
+          - get_service_metrics
+          - list_deployments
+          - list_apps
+          - get_app_health
 
     - id: publish
       name: Publish to GitHub

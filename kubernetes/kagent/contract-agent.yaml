@@ -99,6 +99,13 @@ spec:
       Always be concise. Return structured data when possible.
     tools:
       - type: McpServer
+        # Its token for the AI Gateway, limited to toolNames below (bootstrap-ai.sh).
+        headersFrom:
+          - name: Authorization
+            valueFrom:
+              type: Secret
+              name: contract-assistant-gateway-token
+              key: authorization
         mcpServer:
           kind: RemoteMCPServer
           name: ai-gateway

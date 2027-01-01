@@ -110,6 +110,13 @@ spec:
          explain why.
     tools:
       - type: McpServer
+        # Its token for the AI Gateway, limited to toolNames below (bootstrap-ai.sh).
+        headersFrom:
+          - name: Authorization
+            valueFrom:
+              type: Secret
+              name: qa-assistant-gateway-token
+              key: authorization
         mcpServer:
           kind: RemoteMCPServer
           name: ai-gateway

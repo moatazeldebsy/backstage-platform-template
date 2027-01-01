@@ -123,7 +123,7 @@ jobs:
             # CRs. It matched only python-obs, which runs py_compile and never parses
             # YAML, so those manifests were never validated by anything.
             echo "k8s=$(match '^(kubernetes/|observability/alertmanager/|aws/argo-workflows/)')"
-            echo "backstage=$(match '^backstage/(app/|app-config.*\.yaml|Dockerfile)')"
+            echo "backstage=$(match '^(backstage/(app/|app-config.*\.yaml|Dockerfile)|scripts/agent-token\.sh$)')"
             # Narrower than the k8s filter on purpose. Two Backstage scaffolder
             # actions generate KAgent Agent CRs as template strings, and
             # backend/src/modules/__tests__/kagentGeneratedCrs.test.ts checks
@@ -183,7 +183,7 @@ jobs:
             # Sloth sources, their committed output, and the script that
             # regenerates one from the other.
             echo "slo=$(match '^(observability/slo/|scripts/generate-slo-rules\.sh$)')"
-            echo "ai-gateway=$(match '^(kubernetes/ml-platform/ai-gateway\.yaml$|scripts/check-ai-gateway\.sh$|scripts/testdata/)')"
+            echo "ai-gateway=$(match '^(kubernetes/ml-platform/ai-gateway\.yaml$|scripts/(check-ai-gateway|agent-token)\.sh$|scripts/testdata/|services/[a-z]+-mcp-server/src/index\.ts$)')"
           } >> "$GITHUB_OUTPUT"
 
   # backstage/catalog/ matched no filter at all, so a PR touching only
@@ -271,6 +271,12 @@ jobs:
           # Warnings are advisory for now; errors fail the build.
           find scripts -name '*.sh' -type f -print0 \
             | xargs -0 shellcheck --severity=error --exclude=SC1091
+
+      - name: agent-token.sh tests
+        run: bash scripts/tests/agent-token.test.sh
+
+      - name: bootstrap-ai.sh gateway secret tests
+        run: bash scripts/tests/gateway-secret.test.sh
 
       - name: prereqs.sh smoke (check --json, install --dry-run)
         run: |
@@ -838,7 +844,7 @@ jobs:
       # the old check and it had a gap: it passed when every copy was edited the
       # same way and mcp-common was left behind, which is exactly what happens
       # when someone runs a find-and-replace across services/.
-      - name: Check telemetry.ts copies against mcp-common
+      - name: Check shared file copies against mcp-common
         run: ./scripts/sync-mcp-common.sh --check
 
   # telemetry.ts is guarded above, but the Prometheus metric *declarations* live

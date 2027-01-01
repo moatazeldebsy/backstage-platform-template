@@ -89,7 +89,7 @@ After onboarding, your service's contract status is visible in the **Backstage C
 | KAgent UI | http://kagent.idp.local | Chat with `contract-assistant` |
 | Backstage AI Assistant | http://backstage.idp.local/ai-assistant | Same agent, inside Backstage |
 | Backstage Templates | http://backstage.idp.local/create | Scaffold a Pact test project |
-| MCP endpoint | http://contract-mcp-server.idp.local/mcp | Direct JSON-RPC tool calls |
+| MCP endpoint | http://ai-gateway.idp.local/mcp | JSON-RPC tool calls through the AI Gateway, with a token ([setup](#mcp-tool-reference)) |
 | REST API | http://contract-mcp-server.idp.local/api | Team-friendly HTTP API |
 | Health | http://contract-mcp-server.idp.local/healthz | Storage type + discovery mode |
 | Metrics | http://contract-mcp-server.idp.local/metrics | Prometheus counters + histograms |
@@ -103,10 +103,9 @@ After onboarding, your service's contract status is visible in the **Backstage C
 ```
 1. Developer adds GET /openapi.json to their service
 2. Service deploys to K8s
-3. ArgoCD PostSync hook calls:
-       fetch_service_contract("my-service", namespace="services-dev")
-   → contract-mcp-server probes /openapi.json, registers the spec
-4. get_compatibility_report("my-service")
+3. ArgoCD PostSync hook fetches the spec through the service's own Service
+   and sends it to POST /api/contracts/my-service
+4. GET /api/can-i-deploy/my-service/<the version the server answered>
    → logs which registered consumers are still compatible
 ```
 
@@ -337,14 +336,34 @@ The test code is a production-ready starting point. You should:
 
 ## MCP Tool Reference
 
-All tools are callable via `POST /mcp` (JSON-RPC 2.0, `Accept: application/json, text/event-stream`).
+All tools are callable via `POST /mcp` (JSON-RPC 2.0, `Accept: application/json, text/event-stream`) on the AI Gateway. `contract-mcp-server` accepts `/mcp` only from the gateway.
+
+Issue a token that names the tools you want to call, then open an MCP session. The examples below reuse `$TOKEN` and `$SESSION`.
+
+```bash
+TOKEN=$(./scripts/agent-token.sh issue my-editor \
+  fetch_service_contract auto_discover_contracts register_contract get_contract list_contracts \
+  generate_contract_tests validate_compatibility detect_breaking_changes \
+  get_compatibility_report)
+
+SESSION=$(curl -s -D - -o /dev/null http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+    "protocolVersion":"2025-06-18","capabilities":{},
+    "clientInfo":{"name":"curl","version":"1.0"}
+  }}' | tr -d '\r' | awk 'tolower($1)=="mcp-session-id:"{print $2}')
+```
 
 ### `fetch_service_contract`
 
 Pull `/openapi.json` from a running service and auto-register it as a contract.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -362,7 +381,9 @@ Response includes: `paths[]`, `schemas{}` (per-operation parameters + requestBod
 Scan every service in a namespace and register all that expose `/openapi.json`.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -381,7 +402,9 @@ Manually push an OpenAPI spec (JSON or YAML string).
 
 ```bash
 SPEC=$(cat openapi.json | jq -Rs .)
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{
@@ -399,7 +422,9 @@ Fires the breaking-change webhook automatically if a previous version exists and
 Retrieve a stored contract. Returns the full spec **plus a `schemas` field** with per-operation context (parameters, requestBody, response examples) for AI agent consumption.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -447,7 +472,9 @@ Response shape:
 List all registered services and their available versions.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_contracts","arguments":{}}}' \
@@ -461,7 +488,9 @@ curl -s http://contract-mcp-server.idp.local/mcp \
 Generate Pact consumer tests from a registered provider spec.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -482,7 +511,9 @@ Returns:
 Check if a provider's current spec satisfies all paths expected by a consumer (both must be registered).
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -500,7 +531,9 @@ Returns: `compatible: true/false`, `missingPaths`, and a human-readable verdict.
 Compare two versions of a service spec. Detects: `path_removed`, `method_removed`, `required_param_added`.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -518,7 +551,9 @@ Returns: `{ breaking: [{type, path, method, detail}], nonBreaking: [...], summar
 Full consumer/provider compatibility matrix: every registered service checked as a potential consumer.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -538,6 +573,7 @@ Useful for CI pipelines that don't need the full MCP protocol.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `POST` | `/api/contracts/:service/:version` | `X-Api-Key` | Register contract (body: raw OpenAPI JSON/YAML) |
+| `POST` | `/api/contracts/:service` | `X-Api-Key` | Same, under the spec's `info.version` (today's date if it has none) |
 | `GET`  | `/api/contracts/:service` | none | Get latest contract (`?version=` for specific) |
 | `GET`  | `/api/contracts` | none | List all registered services |
 | `GET`  | `/api/compatibility/:provider/:consumer` | none | 200 = compatible, 409 = broken |
@@ -567,18 +603,27 @@ echo "$RESULT" | jq -e '.breaking | length == 0' \
 
 To use the contract testing tools directly from Claude Desktop or any MCP-compatible client:
 
+Claude Desktop documents no `url` entry for `claude_desktop_config.json`, and its custom connectors are for servers on the internet, so connect through the [`mcp-remote`](https://github.com/geelen/mcp-remote) bridge (needs Node.js):
+
 ```json
 {
   "mcpServers": {
     "contract-testing": {
-      "url": "http://contract-mcp-server.idp.local/mcp",
-      "transport": "streamable-http"
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote", "http://ai-gateway.idp.local/mcp",
+        "--allow-http",
+        "--header", "Authorization:${AUTH_HEADER}"
+      ],
+      "env": { "AUTH_HEADER": "Bearer <token>" }
     }
   }
 }
 ```
 
-Add this to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS). After restarting Claude Desktop, the 13 tools appear automatically and you can use them in any conversation: *"use register_contract to register this OpenAPI spec for payments-api v2.0.0: ..."*
+Replace `<token>` with the output of `./scripts/agent-token.sh issue <name> <tool>...`, naming every tool the client should use. `--allow-http` sends the token unencrypted, so use it only against your local cluster.
+
+Add this to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS). After restarting Claude Desktop, the tools your token names appear automatically and you can use them in any conversation: *"use register_contract to register this OpenAPI spec for payments-api v2.0.0: ..."*
 
 **Note:** Always set `Accept: application/json, text/event-stream` for raw MCP calls. Without it the StreamableHTTP transport returns 406.
 
@@ -623,7 +668,17 @@ contractCheck:
   mcpServerUrl: "http://contract-mcp-server.services-dev.svc.cluster.local:3003"
 ```
 
-**PostSync** (after every deploy): calls `fetch_service_contract` + `get_compatibility_report` — registers the running spec and logs consumer compatibility status.
+The hooks use the contract server's REST API, not `/mcp`, so they carry no gateway secret or token. `mcpServerUrl` is the server's base URL. They send no `X-Api-Key`: the platform's Helm values leave `API_KEY` unset, and if you set it the PostSync registration fails with 401.
+
+**PostSync** (after every deploy) fetches the spec through the service's own Service, trying `/openapi.json`, `/openapi.yaml`, `/api-docs` and `/swagger.json`, sends it to `POST /api/contracts/<service>`, which registers it under its `info.version` (today's date if the spec has none), and prints the `can-i-deploy` report.
+
+| Result | Hook |
+|--------|------|
+| Registered, compatible or not | Succeeds; the report is in the log |
+| Registered, but the version has characters other than letters, digits and `._+-` | Succeeds, and says the report was skipped |
+| No spec at any path | Succeeds, and says nothing was registered |
+| Contract server not reachable | Succeeds, and says the contract was **NOT** registered (an install without the AI stack has no contract server) |
+| Registration refused (bad spec, API key, wrong URL) | Fails |
 
 **PreSync** (block breaking deploys):
 
@@ -631,23 +686,45 @@ contractCheck:
 contractCheck:
   enabled: true
   checkBreaking: true
-  fromVersion: "1.2.0"   # currently deployed version (set by CI)
-  toVersion: "2.0.0"     # version being deployed    (set by CI)
+  fromVersion: "1.2.0"   # info.version of the deployed spec
+  toVersion: "2.0.0"     # info.version of the new spec
 ```
 
-Before syncing, a Job calls `detect_breaking_changes`. If any breaking changes are found, the Job exits 1 and ArgoCD blocks the sync.
+Both are **spec versions** as registered, not image tags. Before syncing, a Job calls `POST /api/breaking-changes`:
 
-CI pattern to wire versions into Helm:
+| Answer | Hook |
+|--------|------|
+| No breaking changes (200) | PASSED |
+| Breaking changes (422) | BLOCKED, ArgoCD stops the sync |
+| A version is not registered (404) | Succeeds, but logs **NOT CHECKED**: nothing was compared |
+| Anything else, or no connection | Fails: the check could not run |
 
-```yaml
-- name: Pass versions to Helm for PreSync gate
-  run: |
-    CURRENT=$(kubectl get deploy/$SERVICE -n services -o jsonpath='{.spec.template.spec.containers[0].image}' | cut -d: -f2)
-    helm upgrade $SERVICE helm/service-template \
-      --set contractCheck.fromVersion=$CURRENT \
-      --set contractCheck.toVersion=$NEW_TAG \
-      --set contractCheck.checkBreaking=true
+The PreSync hook runs only in ArgoCD syncs. It needs `enabled`, `checkBreaking`, `fromVersion` and `toVersion` in the values ArgoCD syncs, and it looks the service up under the chart's full name (release `my-service` gives `my-service-service-template` unless `fullnameOverride` is set). The default in-memory store forgets all versions when the contract server restarts.
+
+**Gate in CI.** To block a pull request, call the REST API from the job. This fails on a breaking change and when the server does not answer:
+
+```bash
+set -euo pipefail
+API=http://contract-mcp-server.idp.local/api
+SERVICE=my-service
+git rev-parse --verify --quiet origin/main >/dev/null || { echo "Fetch origin/main first" >&2; exit 1; }
+if ! git cat-file -e origin/main:openapi.json 2>/dev/null; then
+  echo "No openapi.json on main yet: nothing to compare"; exit 0
+fi
+git show origin/main:openapi.json > base.json   # the spec in production
+FROM=$(jq -r .info.version base.json)
+TO=$(jq -r .info.version openapi.json)
+if [ "$FROM" = "$TO" ] && ! cmp -s base.json openapi.json; then
+  echo "The spec changed: bump info.version" >&2; exit 1
+fi
+for spec in base.json openapi.json; do
+  curl -sSf -X POST "$API/contracts/$SERVICE" -H "Content-Type: application/json" --data-binary "@$spec"
+done
+curl -sS --fail-with-body -X POST "$API/breaking-changes" -H "Content-Type: application/json" \
+  -d "{\"service_name\":\"$SERVICE\",\"from_version\":\"$FROM\",\"to_version\":\"$TO\"}"
 ```
+
+The hook Jobs run in the service's namespace and must reach the contract server in `services-dev`. The policies in `kubernetes/network-policies/default-deny.yaml` do not admit other namespaces' pods. Where they are enforced, hooks outside `services-dev` cannot connect: PreSync fails, and PostSync succeeds but says the contract was not registered.
 
 ---
 
@@ -687,6 +764,7 @@ Open http://kagent.idp.local → select **contract-assistant**, or use Backstage
 | `HTTP_TIMEOUT_MS` | `8000` | General HTTP call timeout |
 | `BREAKING_CHANGE_WEBHOOK_URL` | — | URL to POST breaking-change events (Slack, PD, etc.) |
 | `API_KEY` | — | If set, write operations require `X-Api-Key` header |
+| `MCP_GATEWAY_TOKEN` | — | Secret the AI Gateway sends on `/mcp`. Unset: `/mcp` answers 503. With it set, a direct caller needs `Authorization: Bearer <secret>` |
 
 ---
 
@@ -752,7 +830,7 @@ kubectl rollout restart deployment/contract-mcp-server -n services-dev
 
 "AI-driven testing" covers two genuinely different code paths here, and the risk profile of each is different. Knowing which one you're relying on for a given decision matters.
 
-**Deterministic path (no LLM in the loop).** `generate_contract_tests`, `detect_breaking_changes`, and `validate_compatibility` are plain schema diffing over the registered OpenAPI documents (see `generator.ts` / `store.ts`) — same input, same output, every time. This is the part that's safe to gate CI on: `contract-check.yml` and the ArgoCD PreSync hook call these tools directly over HTTP, never through a model. There's no hallucination risk here because there's no model in this path.
+**Deterministic path (no LLM in the loop).** `generate_contract_tests`, `detect_breaking_changes`, and `validate_compatibility` are plain schema diffing over the registered OpenAPI documents (see `generator.ts` / `store.ts`) — same input, same output, every time. This is the part that's safe to gate CI on: `contract-check.yml` and the ArgoCD PreSync hook call the same comparison over the REST API, never through a model. There's no hallucination risk here because there's no model in this path.
 
 **Conversational path (LLM in the loop).** Asking `contract-assistant` *"Can I deploy payments-api 2.0.0-pr-4?"* goes through an LLM that calls `can_i_deploy` and then paraphrases the result. The tool call and its JSON result are deterministic; the sentence wrapped around it is not. Don't treat the chat answer as the source of truth — treat the underlying tool result (visible in the audit log, and in the raw CI check output) as the source of truth, and the chat answer as a convenience layer on top of it.
 
@@ -789,7 +867,13 @@ kubectl get agents -n kagent contract-assistant
 ```
 
 **MCP call returns empty or no `data:` lines**  
-Ensure `Accept: application/json, text/event-stream` is set. Without it, the StreamableHTTP transport may return 406.
+Run the `curl` again with `-i` and without the `grep` and `sed`, to see the status and the error. Common causes:
+
+- `Accept: application/json, text/event-stream` is missing (406).
+- The token is missing or expired. Issue a new one with `./scripts/agent-token.sh issue`.
+- The tool is not named in the token.
+- The gateway secret (`mcp-gateway-auth`) is not set: the server answers 503.
+- `Mcp-Session-Id` is missing or from an old session. Run the `initialize` call again.
 
 **`generate_contract_tests` returns "provider not found"**  
 The provider must be registered before generating tests. Call `fetch_service_contract` or `register_contract` for the provider first, then generate.
@@ -802,8 +886,11 @@ The service is not registered in the contract registry. Register it first: run `
 **Breaking changes not detected between versions**  
 Both registered versions must have different content. If you registered the same spec twice under different version strings, the diff will be empty. Always register the new (changed) spec before calling `detect_breaking_changes`.
 
-**ArgoCD PreSync hook fails immediately with "fromVersion not set"**  
-The PreSync hook requires `contractCheck.fromVersion` and `contractCheck.toVersion` to be passed via Helm values in your CI pipeline. Add `--set contractCheck.fromVersion=<old-version> --set contractCheck.toVersion=<new-version>` to your `helm upgrade` command.
+**ArgoCD PreSync hook says "skipping" or "NOT CHECKED"**  
+"Skipping" means `contractCheck.fromVersion` or `contractCheck.toVersion` is not set. "NOT CHECKED" means one of them is not registered: they must be `info.version` values, not image tags. Neither blocks the deploy.
+
+**ArgoCD contract hook fails with "could not run" or "NOT registered"**  
+The Job could not use the REST API at `contractCheck.mcpServerUrl`. Check that the contract server is up, that the namespace can reach it, and that `API_KEY` is unset. An HTTP 404 from PostSync means the URL is wrong or the contract server image predates `POST /api/contracts/<service>`: rebuild it with `scripts/bootstrap-ai.sh`.
 
 **Audit log is empty after a pod restart**  
 The audit log is stored in-memory (circular buffer, 500 events). It is lost when the pod restarts. For a persistent audit trail, switch to `STORAGE_TYPE=postgres` — the audit events will then survive restarts.

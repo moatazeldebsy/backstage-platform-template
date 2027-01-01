@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # sync-mcp-common.sh — push services/mcp-common/src/* out to every MCP server.
 #
-# Eight MCP servers each carry a byte-identical copy of telemetry.ts. They are
-# copies rather than a shared package on purpose: each server builds from its own
+# Eight MCP servers each carry a byte-identical copy of telemetry.ts and auth.ts.
+# They are copies rather than a shared package on purpose: each server builds from its own
 # directory with its own Dockerfile and package-lock.json, so a workspace
 # dependency would mean publishing to a registry or teaching eight Dockerfiles to
 # reach outside their build context — more machinery than one 289-line file earns.
 #
 # The trade is that copies drift. This script is the "write" half of not letting
-# them: edit services/mcp-common/src/telemetry.ts, run this, commit the lot.
+# them: edit the file in services/mcp-common/src/, run this, commit the lot.
 # The `mcp-telemetry-drift` CI job runs `--check` and fails if any copy differs.
 #
 # Usage:

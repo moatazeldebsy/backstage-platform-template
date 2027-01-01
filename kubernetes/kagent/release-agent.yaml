@@ -52,6 +52,13 @@ spec:
       root cause and a recommended action (sync, rollback, or investigate config).
     tools:
       - type: McpServer
+        # Its token for the AI Gateway, limited to toolNames below (bootstrap-ai.sh).
+        headersFrom:
+          - name: Authorization
+            valueFrom:
+              type: Secret
+              name: release-agent-gateway-token
+              key: authorization
         mcpServer:
           kind: RemoteMCPServer
           name: ai-gateway

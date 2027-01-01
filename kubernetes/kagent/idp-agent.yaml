@@ -67,6 +67,13 @@ spec:
       13. Cost questions: call get_team_spend + forecast_budget together for a complete picture; always show utilization_pct.
     tools:
       - type: McpServer
+        # Its token for the AI Gateway, limited to toolNames below (bootstrap-ai.sh).
+        headersFrom:
+          - name: Authorization
+            valueFrom:
+              type: Secret
+              name: idp-assistant-gateway-token
+              key: authorization
         mcpServer:
           kind: RemoteMCPServer
           name: ai-gateway

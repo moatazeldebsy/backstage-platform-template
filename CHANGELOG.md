@@ -10,6 +10,18 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Agents need a signed token for MCP tools (ADR-0011).** The AI Gateway refuses
+  MCP calls without one, limits each agent to its own tools, and takes `X-Agent-ID`
+  from the token instead of the caller. The MCP servers refuse `/mcp` calls that
+  don't come from the gateway.
+  - Existing clusters: run `bootstrap-ai.sh` right after deploying. Agents have no
+    tools until then. It also covers agents scaffolded earlier.
+  - LangGraph apps already deployed need a token by hand. MCP servers in staging
+    and prod refuse every `/mcp` call.
+  - Contract hooks in `helm/service-template` use the contract server's REST API.
+    Deploy the new contract server first. A PreSync check that can't run now fails.
+  - Only the platform team can use Backstage's Kubernetes proxy. Others lose pod
+    logs in the Kubernetes tab.
 - **AI Gateway console needs a login.** agentgateway is upgraded from 1.5.0 to
   1.9.0. The console, whose API can change the gateway's config, moves off the
   port agents use to port 15001, and the admin port is localhost-only.

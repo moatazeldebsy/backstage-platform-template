@@ -18,8 +18,6 @@ metadata:
   links:
     - url: http://qa-mcp-server.idp.local/healthz
       title: Health Check
-    - url: http://qa-mcp-server.idp.local/mcp
-      title: MCP Endpoint
 spec:
   type: service
   lifecycle: experimental

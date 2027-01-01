@@ -72,6 +72,27 @@ def agent_tools() -> dict[str, set[str]]:
     return agents
 
 
+def check_token_secrets() -> list[str]:
+    """Each agent must send its own gateway token. bootstrap-ai.sh issues it as
+    <metadata.name>-gateway-token, so any other name is a 401 or another agent's tools."""
+    errors: list[str] = []
+    for path in sorted((REPO / "kubernetes" / "kagent").glob("*-agent.yaml")):
+        text = path.read_text(encoding="utf-8")
+        name = re.search(r"^  name: (\S+)", text, re.MULTILINE)
+        if not name:
+            continue
+        servers = len(re.findall(r"^\s+- type: McpServer\b", text, re.MULTILINE))
+        secrets = re.findall(
+            r"- name: Authorization\n\s+valueFrom:\n\s+type: Secret\n"
+            r"\s+name: (\S+)\n\s+key: authorization\n",
+            text,
+        )
+        want = [f"{name.group(1)}-gateway-token"] * servers
+        if secrets != want:
+            errors.append(f"{name.group(1)}: gateway token Secrets {secrets}, want {want}")
+    return errors
+
+
 def entity_mcp_deps() -> dict[str, set[str]]:
     """agent name -> component:*-mcp-server entries in its dependsOn (ai-agents.yaml)."""
     deps: dict[str, set[str]] = {}
@@ -142,6 +163,13 @@ def main() -> int:
             f"dependsOn in {AGENT_ENTITIES.relative_to(REPO)}.",
             file=sys.stderr,
         )
+        return 1
+
+    token_errors = check_token_secrets()
+    if token_errors:
+        print("Agents must use their own AI Gateway token (kubernetes/kagent/):\n", file=sys.stderr)
+        for err in token_errors:
+            print(f"  ::error::{err}", file=sys.stderr)
         return 1
 
     per_server: dict[str, int] = defaultdict(int)

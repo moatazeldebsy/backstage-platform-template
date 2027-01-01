@@ -117,6 +117,14 @@ spec:
       name: Resolve Platform URLs
       action: idp:platform-urls
 
+    # Before anything is minted or published: idp:deploy-agent refuses the same
+    # names, but by then the repo exists.
+    - id: check-name
+      name: Check the agent name
+      action: idp:check-agent-name
+      input:
+        name: ${{ parameters.name }}
+
     # Runs BEFORE fetch, not after: fetch:template renders catalog-info.yaml,
     # and a step's output is only visible to steps that run after it — putting
     # this after fetch would mean catalog-info.yaml could never see its

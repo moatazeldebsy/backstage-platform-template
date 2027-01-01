@@ -524,8 +524,9 @@ permission:
   #   - Guests: read-only; no scaffolder runs, no catalog deletes.
   #   - platform-team members (group synced from the GitHub org): everything.
   #   - Other signed-in users: may delete only catalog entities owned by them or
-  #     one of their groups (#155); unregistering a catalog location is
-  #     platform-team only; everything else is allowed.
+  #     one of their groups (#155); unregistering a catalog location
+  #     and the Kubernetes proxy (pod logs) are platform-team only; everything
+  #     else is allowed.
   #
   # Still open: team-scoped template execution (any signed-in user can run any
   # template). Extend the same module for it.

@@ -184,7 +184,11 @@ the platform generates.
 > **Update (2026-11-30): see [ADR-0010](adr-0010-ai-gateway-caller-identity.md).**
 > Model calls now carry the caller's own LiteLLM virtual key, which the gateway
 > forwards and LiteLLM authenticates. The gateway's `llm` entries no longer send
-> the master key. The MCP listener described below is unchanged.
+> the master key.
+
+> **Update (2027-01-01): see [ADR-0011](adr-0011-ai-gateway-agent-identity.md).**
+> Inbound auth for MCP calls is now on, with a signed token per agent, and the MCP
+> servers refuse direct calls. The paragraphs on inbound auth below are history.
 
 **Inbound auth is not enabled.** Both halves are ready — agentgateway takes
 `keyHash: sha256:…` so no secret need be committed, and KAgent's CRD has

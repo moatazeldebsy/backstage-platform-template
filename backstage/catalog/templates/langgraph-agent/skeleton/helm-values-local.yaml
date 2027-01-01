@@ -73,6 +73,16 @@ env:
         name: ${{ values.name }}-litellm-key
         key: LITELLM_VIRTUAL_KEY
         optional: true
+  # Sent as the Authorization header to the AI Gateway, which shows this app the
+  # tools its token lists. Issued by the template into <name>-gateway-token.
+  # optional: true so the pod still starts without it, with no tools; restart it
+  # once the Secret exists.
+  - name: MCP_GATEWAY_AUTHORIZATION
+    valueFrom:
+      secretKeyRef:
+        name: ${{ values.name }}-gateway-token
+        key: authorization
+        optional: true
   # Which model backend the graph uses. anthropic is the default so the golden
   # path works before anybody tunes a small model; ollama points at the shared
   # in-cluster server and needs no API key (bootstrap-ai.sh --ollama).
@@ -83,8 +93,8 @@ env:
   # Namespace of the AI Gateway, which multiplexes all eight platform MCP
   # servers behind one endpoint. Service DNS rather than an ALB hostname:
   # reachable in-cluster, no dependency on an ingress existing.
-  # Set MCP_SERVERS ("name=url,...") instead to bypass the gateway and address
-  # individual servers — useful when debugging one of them.
+  # Set MCP_SERVERS ("name=url,...") to use MCP servers of your own instead. They
+  # don't get the gateway token, and the platform's own servers refuse direct calls.
   - name: MCP_GATEWAY_NAMESPACE
     value: "ml-platform"
   # A graph that can loop needs a hard stop; a small model that keeps deciding

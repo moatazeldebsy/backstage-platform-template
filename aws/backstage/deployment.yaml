@@ -80,6 +80,12 @@ spec:
             - secretRef:
                 name: backstage-approval-service
                 optional: true
+            # AGENT_TOKEN_SIGNING_KEY, which signs the AI Gateway tokens of scaffolded
+            # agents and apps (agentToken.ts). Created by bootstrap-ai.sh; optional so
+            # Backstage starts without it.
+            - secretRef:
+                name: backstage-agent-token
+                optional: true
           env:
             - name: POSTGRES_HOST
               valueFrom:
@@ -256,6 +262,9 @@ spec:
               value: "http://{agent}.kagent.svc.cluster.local:8080/"
             - name: CONTRACT_MCP_EXTERNAL_URL
               value: "http://contract-mcp-server.services-dev.svc.cluster.local:3003"
+            # MCP calls from idpSetupContractTesting.ts.
+            - name: AI_GATEWAY_BASE_URL
+              value: "http://ai-gateway.ml-platform.svc.cluster.local:3000"
             # Read by idpProvisionLitellmKey.ts's resolveLitellmBaseUrl() (ADR-0008).
             # Static in-cluster DNS, not an ALB placeholder needing post-deploy
             # patching like KAGENT_EXTERNAL_URL above — Backstage runs inside EKS

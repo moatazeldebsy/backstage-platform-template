@@ -3,6 +3,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { register, collectDefaultMetrics } from 'prom-client';
 import { createServer } from './server.js';
 import { initTracing, shutdownTracing } from './telemetry.js';
+import { requireGateway } from './auth.js';
 
 const PORT = parseInt(process.env.PORT ?? '3005', 10);
 
@@ -25,7 +26,7 @@ app.get('/metrics', async (_req, res) => {
   res.end(await register.metrics());
 });
 
-app.post('/mcp', express.json(), async (req, res) => {
+app.post('/mcp', requireGateway, express.json(), async (req, res) => {
   const agentId = (req.get('x-agent-id') ?? req.get('user-agent') ?? 'unknown').slice(0, 64);
   // X-Backstage-User is set by Backstage's idp-ai-identity proxy and forwarded
   // by KAgent to outgoing MCP calls — see services/idp-mcp-server/src/index.ts

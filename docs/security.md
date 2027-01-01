@@ -177,8 +177,9 @@ Ingress to the workload and AI namespaces is default-deny, with explicit allows:
 | `kubernetes/network-policies/kagent.yaml` | `kagent` | same namespace; ingress-nginx/kube-system; monitoring. From other namespaces, **only the kagent UI and controller pods** are reachable: `backstage` on 8080/8083, and `services`, `services-dev` (agent-event-router) and `ml-platform` (eval workflow) on 8080. No pod outside `kagent` can call an agent directly |
 | `kubernetes/network-policies/ml-platform.yaml` | `ml-platform` | same namespace; ingress-nginx/kube-system; monitoring; `kagent` on 3000 (gateway) and 11434 (Ollama); `backstage` on 3000/4000/5000 (Langfuse, LiteLLM, MLflow); workload namespaces (`services*`, and team namespaces labelled `managed-by=idp-backstage`) on 3000 only. LiteLLM's admin API and its Postgres aren't reachable from workloads |
 
-The agents trust identity headers (`X-Backstage-User`) and the gateway has no
-inbound auth yet, so for those two, reachability is the control. `bootstrap-ai.sh`
+The agents trust the `X-Backstage-User` header, so for them reachability is the
+control. The gateway and the MCP servers check their callers, see
+[AI Gateway access](#ai-gateway-access). `bootstrap-ai.sh`
 applies the kagent and ml-platform policies as its last step, and `bootstrap-local.sh`
 and `bootstrap.sh` apply `default-deny.yaml`.
 
@@ -195,6 +196,25 @@ Turning enforcement on is a separate change that needs an AWS verification windo
 
 - `enableNetworkPolicy: "true"` in the `vpc-cni` addon's `configuration_values`.
 - An allow rule for ALB traffic. The ALBs use `target-type: ip`, so their traffic arrives from VPC subnet addresses, not from a namespace, and `namespaceSelector` rules don't match it. Without an `ipBlock` for the VPC CIDR, enforcement would cut off `hello-service`, Backstage and the AI UIs behind the shared ALB.
+
+## AI Gateway access
+
+| Call | What it needs |
+|---|---|
+| MCP tools through the gateway | A token signed by the platform. It names the agent and lists the tools it may use; any other tool is hidden and refused |
+| An MCP server's `/mcp` directly | The gateway's own secret. 401 without it, 503 if the server has none configured |
+| Models through the gateway | The caller's LiteLLM key ([ADR-0010](design/adr-0010-ai-gateway-caller-identity.md)) |
+| The gateway console | The password in the `ai-gateway-console` Secret |
+
+`X-Agent-ID`, which approvals, consent and the audit log use, comes from the token.
+The signing key is in the `agent-token-signing-key` Secret in `kagent`, and Backstage
+holds a copy. Anyone with it can act as any agent, so replace it if it leaks.
+
+How to renew, revoke and replace tokens and keys:
+[ADR-0011](design/adr-0011-ai-gateway-agent-identity.md#operating-it).
+
+Not covered yet: the user an agent acts for (`X-Backstage-User`) isn't verified, and
+the contract server's REST API has no authentication by default.
 
 ## Local-only relaxations
 

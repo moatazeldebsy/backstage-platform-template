@@ -50,8 +50,8 @@ def _endpoints() -> dict[str, str]:
     """
     raw = os.environ.get("MCP_SERVERS", "")
     if raw:
-        # "name=url,name=url" — lets a scaffolded app point at something else,
-        # or narrow to a single server, without a code change.
+        # "name=url,name=url" — lets a scaffolded app point at something else
+        # without a code change. The platform's own servers refuse direct calls.
         out: dict[str, str] = {}
         for pair in raw.split(","):
             if "=" in pair:
@@ -92,11 +92,26 @@ async def load_mcp_tools() -> list[Any]:
         _TOOLS_CACHE = []
         return _TOOLS_CACHE
 
+    # The whole header value, "Bearer <token>". Only for the gateway, so not sent
+    # to servers named in MCP_SERVERS.
+    auth: dict[str, str] = {}
+    if not os.environ.get("MCP_SERVERS"):
+        authorization = os.environ.get("MCP_GATEWAY_AUTHORIZATION", "").strip()
+        if not authorization:
+            logger.warning(
+                "MCP_GATEWAY_AUTHORIZATION is not set, so the AI Gateway gives this "
+                "app no tools — running without them. It comes from the "
+                "<name>-gateway-token Secret; restart the pod once that exists."
+            )
+            _TOOLS_CACHE = []
+            return _TOOLS_CACHE
+        auth["Authorization"] = authorization
+
     connections: dict[str, Any] = {
         name: {
             "transport": "streamable_http",
             "url": url,
-            "headers": _trace_headers(),
+            "headers": {**_trace_headers(), **auth},
         }
         for name, url in _endpoints().items()
     }

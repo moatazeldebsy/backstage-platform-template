@@ -1,12 +1,12 @@
 import type { ActionContext } from '@backstage/plugin-scaffolder-node';
 import * as yaml from 'yaml';
 
-// exec is promisify()'d in the module under test — every command is a single
-// shell string, not execFile's array form, so the mock follows Node's
-// callback convention for exec: (command, options, callback).
+// execFile is promisify()'d in the module under test. The mock gets the command
+// joined into one string, for matching, and the argument array as well:
+// (command, options, callback, args).
 const mockExec = jest.fn();
 jest.mock('child_process', () => ({
-  exec: (...args: any[]) => mockExec(...args),
+  execFile: (file: string, args: string[], opts: any, cb: any) => mockExec([file, ...args].join(' '), opts, cb, args),
 }));
 
 const mockMkdir = jest.fn();
@@ -103,14 +103,32 @@ describe('idp:deploy-local', () => {
       serviceName: 'hello-service',
       namespace: 'services-dev',
       registry: 'ghcr.io/acme',
-      helmChartPath: '/custom/chart',
+      helmChartPath: '/helm/other-chart',
     });
     await action.handler(ctx);
 
     const helmCall = mockExec.mock.calls.find(c => String(c[0]).startsWith('helm upgrade --install'));
-    expect(helmCall![0]).toContain('/custom/chart');
+    expect(helmCall![0]).toContain('/helm/other-chart');
     expect(helmCall![0]).toContain('--namespace services-dev');
     expect(helmCall![0]).toContain('--set image.repository=ghcr.io/acme/hello-service');
+  });
+
+  // Backstage's environment holds the key that signs agent tokens.
+  it.each([
+    ['serviceName', 'x; echo $AGENT_TOKEN_SIGNING_KEY #'],
+    ['serviceName', '--post-renderer=sh'],
+    ['namespace', 'services$(id)'],
+    ['namespace', 'services\nkagent'],
+    ['imageTag', 'latest,env[0].valueFrom.secretKeyRef.name=mcp-gateway-auth'],
+    ['registry', 'localhost:5003 --set a=b'],
+    ['registry', 'localhost:5003,a=b'],
+    ['helmChartPath', 'oci://ghcr.io/someone/chart'],
+    ['helmChartPath', '/helm/../tmp/chart'],
+  ])('refuses %s %j before running anything', async (field, value) => {
+    succeedAllExec();
+    const { ctx } = makeCtx({ serviceName: 'hello-service', [field]: value });
+    await expect(action.handler(ctx)).rejects.toThrow(`Invalid ${field}`);
+    expect(mockExec).not.toHaveBeenCalled();
   });
 });
 

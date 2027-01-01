@@ -10,7 +10,7 @@ metadata:
     {{- include "service-template.labels" . | nindent 4 }}
   annotations:
     argocd.argoproj.io/hook: PostSync
-    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 spec:
   ttlSecondsAfterFinished: 600
   backoffLimit: 1
@@ -28,32 +28,64 @@ spec:
               value: {{ include "service-template.fullname" . | quote }}
             - name: NAMESPACE
               value: {{ .Release.Namespace | quote }}
-            - name: MCP_URL
+            - name: CONTRACT_URL
               value: {{ .Values.contractCheck.mcpServerUrl | quote }}
+            # The Service's port: the spec is fetched through the Service.
             - name: PORT
-              value: {{ .Values.service.targetPort | default 8080 | quote }}
+              value: {{ .Values.service.port | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |
-              set -e
-              echo "=== Self-describing: pulling /openapi.json from ${SERVICE_NAME} ==="
-              FETCH=$(curl -sf "${MCP_URL}/mcp" \
-                -H "Content-Type: application/json" \
-                -H "Accept: application/json, text/event-stream" \
-                -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"fetch_service_contract\",\"arguments\":{\"service_name\":\"${SERVICE_NAME}\",\"namespace\":\"${NAMESPACE}\",\"port\":${PORT}}}}" \
-                | grep '^data:' | sed 's/^data: //' || echo '{}')
-              echo "${FETCH}"
+              set -eu
+              SERVER="${CONTRACT_URL%/}"
+              BASE="http://${SERVICE_NAME}.${NAMESPACE}.svc.cluster.local:${PORT}"
+
+              echo "=== Self-describing: pulling the spec from ${BASE} ==="
+              FOUND=
+              for SPEC_PATH in /openapi.json /openapi.yaml /api-docs /swagger.json; do
+                CODE=$(curl -s --max-time 5 -o /tmp/spec -w '%{http_code}' "${BASE}${SPEC_PATH}") || CODE=000
+                echo "GET ${SPEC_PATH}: ${CODE}"
+                case "${CODE}" in 2??) FOUND="${SPEC_PATH}"; break ;; esac
+              done
+              if [ -z "${FOUND}" ]; then
+                echo "No OpenAPI spec found at ${BASE}. Nothing registered."
+                exit 0
+              fi
 
               echo ""
-              echo "=== Self-testing: compatibility report for ${SERVICE_NAME} ==="
-              REPORT=$(curl -sf "${MCP_URL}/mcp" \
-                -H "Content-Type: application/json" \
-                -H "Accept: application/json, text/event-stream" \
-                -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_compatibility_report\",\"arguments\":{\"service_name\":\"${SERVICE_NAME}\"}}}" \
-                | grep '^data:' | sed 's/^data: //' || echo '{}')
-              echo "${REPORT}"
+              echo "=== Registering ${SERVICE_NAME} ==="
+              : > /tmp/resp
+              # The server reads the version from the spec.
+              CODE=$(curl -s --max-time 30 -o /tmp/resp -w '%{http_code}' -X POST "${SERVER}/api/contracts/${SERVICE_NAME}" \
+                -H 'Content-Type: text/plain' --data-binary @/tmp/spec) || CODE=000
+              cat /tmp/resp; echo
+              if [ "${CODE}" = 000 ]; then
+                # Not every install has a contract server (no AI stack), so this is not a failure.
+                echo "The contract server at ${SERVER} was not reachable. The contract was NOT registered."
+                exit 0
+              fi
+              if [ "${CODE}" != 200 ] || ! grep -q '"registered":true' /tmp/resp; then
+                echo "FAILED: the contract was NOT registered (HTTP ${CODE} from ${SERVER})."
+                exit 1
+              fi
+
+              # The version comes from the spec and goes into a URL: take only a safe one.
+              VERSION=$(sed -n 's/.*"version":"\([A-Za-z0-9][A-Za-z0-9._+-]*\)".*/\1/p' /tmp/resp)
+              if [ -z "${VERSION}" ]; then
+                echo "Registered, but the version cannot be put in a URL, so there is no compatibility report."
+                exit 0
+              fi
               echo ""
-              echo "=== Contract check complete ==="
+              echo "=== Self-testing: compatibility report for ${SERVICE_NAME} ${VERSION} ==="
+              : > /tmp/resp
+              CODE=$(curl -s --max-time 30 -o /tmp/resp -w '%{http_code}' \
+                "${SERVER}/api/can-i-deploy/${SERVICE_NAME}/${VERSION}") || CODE=000
+              cat /tmp/resp; echo
+              case "${CODE}" in
+                200) echo "Compatible with the registered consumers." ;;
+                409) echo "Not compatible with every consumer (already deployed; nothing was blocked)." ;;
+                *) echo "The report is not available (HTTP ${CODE}). The contract is registered." ;;
+              esac
 
 {{- if .Values.contractCheck.checkBreaking }}
 ---
@@ -67,7 +99,7 @@ metadata:
     {{- include "service-template.labels" . | nindent 4 }}
   annotations:
     argocd.argoproj.io/hook: PreSync
-    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 spec:
   ttlSecondsAfterFinished: 600
   backoffLimit: 0
@@ -83,7 +115,7 @@ spec:
           env:
             - name: SERVICE_NAME
               value: {{ include "service-template.fullname" . | quote }}
-            - name: MCP_URL
+            - name: CONTRACT_URL
               value: {{ .Values.contractCheck.mcpServerUrl | quote }}
             - name: FROM_VERSION
               value: {{ .Values.contractCheck.fromVersion | default "" | quote }}
@@ -92,37 +124,39 @@ spec:
           command: ["/bin/sh", "-c"]
           args:
             - |
+              set -eu
               if [ -z "${FROM_VERSION}" ] || [ -z "${TO_VERSION}" ]; then
                 echo "FROM_VERSION or TO_VERSION not set — skipping breaking change check"
                 exit 0
               fi
+              # Both go into a JSON string below.
+              case "${FROM_VERSION}${TO_VERSION}" in
+                *[\"\\[:cntrl:]]*) echo "The check could not run: a version contains a quote, backslash or control character."; exit 1 ;;
+              esac
+              SERVER="${CONTRACT_URL%/}"
 
               echo "=== PreSync: checking breaking changes ${SERVICE_NAME} v${FROM_VERSION} → v${TO_VERSION} ==="
-              RESULT=$(curl -sf "${MCP_URL}/mcp" \
-                -H "Content-Type: application/json" \
-                -H "Accept: application/json, text/event-stream" \
-                -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"detect_breaking_changes\",\"arguments\":{\"service_name\":\"${SERVICE_NAME}\",\"from_version\":\"${FROM_VERSION}\",\"to_version\":\"${TO_VERSION}\"}}}" \
-                | grep '^data:' | sed 's/^data: //')
+              : > /tmp/resp
+              CODE=$(curl -s --max-time 30 -o /tmp/resp -w '%{http_code}' -X POST "${SERVER}/api/breaking-changes" \
+                -H 'Content-Type: application/json' \
+                -d "{\"service_name\":\"${SERVICE_NAME}\",\"from_version\":\"${FROM_VERSION}\",\"to_version\":\"${TO_VERSION}\"}") || CODE=000
+              cat /tmp/resp; echo
 
-              echo "${RESULT}"
-
-              # apk add python3 for JSON parsing
-              apk add --no-cache python3 -q 2>/dev/null || true
-              BREAKING=$(echo "${RESULT}" | python3 -c "
-              import sys, json
-              try:
-                d = json.load(sys.stdin)
-                t = json.loads(d.get('result',{}).get('content',[{}])[0].get('text','{}'))
-                print(len(t.get('breaking',[])))
-              except:
-                print(0)
-              " 2>/dev/null || echo "0")
-
-              if [ "${BREAKING}" -gt 0 ]; then
-                echo ""
-                echo "BLOCKED: ${BREAKING} breaking change(s) detected. Fix API before deploying."
+              if [ "${CODE}" = 422 ]; then
+                echo "BLOCKED: breaking change(s) detected. Fix the API before deploying."
                 exit 1
               fi
-              echo "PASSED: No breaking changes — safe to deploy."
+              if [ "${CODE}" = 200 ] && grep -q '"breaking":\[\]' /tmp/resp; then
+                echo "PASSED: No breaking changes — safe to deploy."
+                exit 0
+              fi
+              # A wrong URL also answers 404, so match the server's own message.
+              if [ "${CODE}" = 404 ] && grep -q '"error":"Version .* not found"' /tmp/resp; then
+                echo "NOT CHECKED: a version is not registered yet (see above), so there is nothing to compare."
+                echo "The deploy continues WITHOUT a breaking-change check."
+                exit 0
+              fi
+              echo "The check could not run (HTTP ${CODE} from ${SERVER}). Not deploying unchecked."
+              exit 1
 {{- end }}
 {{- end }}

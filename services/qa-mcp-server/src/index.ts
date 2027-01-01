@@ -3,6 +3,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { register, collectDefaultMetrics } from 'prom-client';
 import { createServer } from './server.js';
 import { initTracing, shutdownTracing } from './telemetry.js';
+import { requireGateway } from './auth.js';
 
 const PORT = parseInt(process.env.PORT ?? '3002', 10);
 
@@ -21,7 +22,7 @@ app.get('/metrics', async (_req, res) => {
   res.end(await register.metrics());
 });
 
-app.post('/mcp', express.json(), async (req, res) => {
+app.post('/mcp', requireGateway, express.json(), async (req, res) => {
   // Matches the other MCP servers: without this every qa span was attributed to
   // the agent id "unknown", which makes the Langfuse session grouping useless.
   const agentId = (req.get('x-agent-id') ?? req.get('user-agent') ?? 'unknown').slice(0, 64);

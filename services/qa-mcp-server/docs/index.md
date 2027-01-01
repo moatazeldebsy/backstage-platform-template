@@ -17,7 +17,6 @@ MCP server exposing QA and testing capabilities as AI tools for KAgent, powered 
 |----------|-------------|
 | `GET /healthz` | Liveness probe |
 | `GET /metrics` | Prometheus metrics |
-| `GET /mcp` | MCP endpoint |
 
 ## Usage
 

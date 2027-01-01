@@ -4,6 +4,7 @@ import { createTemplateAction } from '@backstage/plugin-scaffolder-node';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
+import { assertInput, DNS_LABEL } from './inputChecks';
 import { ensureKubeconfig, kubeEnv } from './kubeconfig';
 import { writeSecureTempFile, cleanupSecureTempDir } from './secureTempFile';
 
@@ -127,7 +128,7 @@ spec:
             - name: MLFLOW_TRACKING_URI
               value: http://mlflow.ml-platform.svc.cluster.local:5000
             - name: MLFLOW_EXPERIMENT_NAME
-              value: "${experimentName}"
+              value: ${JSON.stringify(experimentName)}
             - name: N_ESTIMATORS
               value: "100"
             - name: MAX_DEPTH
@@ -195,7 +196,7 @@ spec:
       - name: name
         value: "${name}"
       - name: experiment-name
-        value: "${experimentName}"
+        value: ${JSON.stringify(experimentName)}
       - name: python-version
         value: "${pythonVersion}"
       - name: deps
@@ -266,7 +267,13 @@ export function createRunTrainingJobAction() {
       // template revision that omits the input still registers.
       const registerModel = (ctx.input.registerModel as boolean | undefined) ?? true;
 
-      const deps = frameworkDeps[framework] ?? frameworkDeps.sklearn;
+      // These go into a manifest applied in ml-platform, and into the training
+      // script. experimentName is free text, so the manifests quote it instead.
+      assertInput('name', name, DNS_LABEL);
+      assertInput('framework', framework, /^(sklearn|xgboost|pytorch|tensorflow)$/);
+      assertInput('pythonVersion', pythonVersion, /^3\.\d{1,2}$/);
+
+      const deps = frameworkDeps[framework];
       const trainScript = buildTrainScript(framework, name, registerModel);
       const jobName = `${name}-initial-run`;
 

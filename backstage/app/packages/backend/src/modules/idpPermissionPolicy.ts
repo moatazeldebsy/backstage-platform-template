@@ -42,10 +42,19 @@ export const PLATFORM_ADMIN_GROUP = 'group:default/platform-team';
 export const OWNER_SCOPED_PERMISSIONS = new Set(['catalog.entity.delete']);
 
 /**
- * Platform-admin only. Unregistering a location removes every entity it
- * produced at once, so it is not something to scope by owner.
+ * Platform-admin only.
+ * - Unregistering a location removes every entity it produced at once, so it is
+ *   not something to scope by owner.
+ * - The Kubernetes proxy acts with Backstage's own service account, past the
+ *   checks the scaffolder actions make. Without it other users have no pod logs
+ *   in the Kubernetes tab, and the KAgent page shows them demo data, since it
+ *   lists the Agents through the proxy. The rest of the tab uses
+ *   kubernetes.clusters.read and kubernetes.resources.read, open to everyone.
  */
-export const ADMIN_ONLY_PERMISSIONS = new Set(['catalog.location.delete']);
+export const ADMIN_ONLY_PERMISSIONS = new Set([
+  'catalog.location.delete',
+  'kubernetes.proxy',
+]);
 
 /**
  * Who may open Claude Metrics (per-user Claude Code activity and cost for the whole
@@ -110,7 +119,8 @@ export class IdpPermissionPolicy implements PermissionPolicy {
  * - Guests: read-only (catalog browse, template view, TechDocs)
  * - platform-team members: full access
  * - Other signed-in users: full access, except deleting catalog entities they
- *   do not own, unregistering catalog locations, and Claude Metrics (managers only)
+ *   do not own, unregistering catalog locations, the Kubernetes proxy (pod logs),
+ *   and Claude Metrics (managers only)
  *
  * Registered in src/index.ts instead of
  * @backstage/plugin-permission-backend-module-allow-all-policy.
