@@ -540,7 +540,7 @@ _restart_if_marked() { # namespace deployment
   [[ -n "$mark" ]] || return 0
   kubectl rollout restart "deployment/$2" -n "$1" >/dev/null || return 1
   kubectl annotate deployment "$2" -n "$1" idp.io/restart-pending- >/dev/null || return 1
-  info "  Restarted ${2} to pick up its new credentials"
+  info "  Restarted ${2} to pick up its new credentials or image"
 }
 
 # The key that signs agent tokens, and the public half the gateway checks with.
@@ -568,7 +568,7 @@ _ensure_agent_signing_key() {
 }
 
 # The secret the gateway sends and the MCP servers require, same in both
-# namespaces. Restarts the servers that run without it.
+# namespaces. Marks the servers that run without it, for _restart_mcp_servers.
 _ensure_gateway_secret() {
   local secret current ns target
   secret="$(_secret_value ml-platform mcp-gateway-auth MCP_GATEWAY_TOKEN)" || return 1
@@ -592,8 +592,131 @@ _ensure_gateway_secret() {
     printf '%s' "$secret" | _put_secret "$ns" mcp-gateway-auth MCP_GATEWAY_TOKEN || return 1
     check "Secret mcp-gateway-auth ready in ${ns}"
   done
+}
+
+# Prints what an image in the local registry consists of, for comparing two.
+# The digests themselves don't compare: a rebuild without changes gives the tag
+# a new one (the build attestation differs), and a pod reports any digest its
+# image was ever pulled under. The platform manifests stay the same.
+_image_content() { # host/repo:tag or host/repo@digest
+  local ref="${1#*://}" repo
+  repo="${ref#*/}"
+  case "$repo" in
+    *@*) ref="${ref%%/*}/v2/${repo%%@*}/manifests/${repo#*@}" ;;
+    *)   ref="${ref%%/*}/v2/${repo%:*}/manifests/${repo##*:}" ;;
+  esac
+  curl -sf -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "http://${ref}" | python3 -c '
+import hashlib, json, sys
+body = sys.stdin.buffer.read()
+if not body:
+    sys.exit(1)
+print(*sorted(m["digest"] for m in json.loads(body).get("manifests", [])
+              if m.get("platform", {}).get("os") != "unknown")
+      or ["sha256:" + hashlib.sha256(body).hexdigest()])'
+}
+
+# Marks a server that doesn't run the image its tag now names. Builds are pushed
+# under the same tag, so nothing else makes its pods pull the new one.
+_mark_stale_image() { # deployment
+  local image running id want have
+  image="$(kubectl get deployment "$1" -n services-dev --ignore-not-found \
+    -o 'jsonpath={.spec.template.spec.containers[0].image}')" || return 1
+  [[ -n "$image" ]] || return 0
+  running="$(kubectl get pods -n services-dev -l "backstage.io/kubernetes-id=$1" \
+    -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{range .status.containerStatuses}}{{if eq .name "service-template"}}{{.imageID}}{{"\n"}}{{end}}{{end}}{{end}}{{end}}')" || return 1
+  if [[ -z "$running" ]]; then
+    warn "${1}: no running pod, so its image was not compared with the registry."
+    return 0
+  fi
+  if ! want="$(_image_content "$image")"; then
+    warn "${1}: could not read ${image} from the registry, so it may run an old image."
+    return 0
+  fi
+  while IFS= read -r id; do
+    if ! have="$(_image_content "$id")"; then
+      warn "${1}: its running image is not in the registry, so it may be old. To update it: kubectl rollout restart deployment/${1} -n services-dev"
+    elif [[ "$have" != "$want" ]]; then
+      _mark_restart services-dev "$1"
+      return
+    fi
+  done <<< "$running"
+}
+
+# One restart for both reasons: new credentials and a new image. On AWS the pods
+# run commit tags that only CI pushes, so there is no image to compare.
+_restart_mcp_servers() {
+  local dep target
+  if [[ "$DEPLOY_MODE" != "aws" && "$SKIP_MCP" != "true" ]]; then
+    for dep in "${MCP_SERVICES[@]}"; do
+      _mark_stale_image "$dep" || return 1
+    done
+  fi
+  for dep in "${MCP_SERVICES[@]}"; do
+    _restart_if_marked services-dev "$dep" || return 1
+  done
+  # incident and security are in MCP_SERVICES only with --adp.
   for target in $_GATEWAY_TARGETS; do
     _restart_if_marked services-dev "${target}-mcp-server" || return 1
+  done
+}
+
+# Calls each server's /mcp without the secret, which must give 401. From inside
+# its own pod, where no NetworkPolicy is in the way. Adds a line to
+# _MCP_AUTH_PROBLEMS for every other outcome.
+_MCP_AUTH_PROBLEMS=()
+_check_mcp_auth() {
+  local target dep found code hint="" js
+  js='fetch(`http://127.0.0.1:${process.argv[1]}/mcp`, {method: "POST",
+    headers: {"content-type": "application/json", accept: "application/json, text/event-stream"},
+    body: JSON.stringify({jsonrpc: "2.0", id: 1, method: "tools/list"}),
+    signal: AbortSignal.timeout(10000)})
+    .then(r => { console.log(r.status); process.exit(0); },
+          e => { console.error(String(e.cause || e)); process.exit(1); })'
+  if [[ "$DEPLOY_MODE" == "aws" ]]; then
+    hint=" On AWS the image changes when CI has built main and updated the tag in helm-values-aws.yaml."
+  fi
+  _MCP_AUTH_PROBLEMS=()
+  for target in $_GATEWAY_TARGETS; do
+    dep="${target}-mcp-server"
+    if ! found="$(kubectl get deployment "$dep" -n services-dev --ignore-not-found \
+        -o 'jsonpath={.spec.template.spec.containers[0].image} {.spec.template.spec.containers[0].ports[0].containerPort}')"; then
+      _MCP_AUTH_PROBLEMS+=("${dep}: could not check it, because kubectl failed.")
+      continue
+    fi
+    if [[ -z "$found" ]]; then
+      if [[ " ${MCP_SERVICES[*]} " == *" ${dep} "* ]]; then
+        _MCP_AUTH_PROBLEMS+=("${dep}: not deployed, so agents don't get its tools.")
+      else
+        info "${dep} is not installed (--adp installs it)."
+      fi
+      continue
+    fi
+    if ! kubectl rollout status "deployment/${dep}" -n services-dev --timeout 90s >/dev/null; then
+      _MCP_AUTH_PROBLEMS+=("${dep}: its rollout did not finish, so old pods may still answer. See: kubectl get po -n services-dev")
+    fi
+    code="$(kubectl exec "deployment/${dep}" -n services-dev -c service-template -- \
+      node -e "$js" "${found##* }" 2>&1)" || code="no answer: ${code##*$'\n'}"
+    case "$code" in
+      401) ;;
+      503) _MCP_AUTH_PROBLEMS+=("${dep}: 503, it has no MCP_GATEWAY_TOKEN, so agents don't get its tools. Most likely ArgoCD still deploys the values on main, from before this change.") ;;
+      [0-9][0-9][0-9]) _MCP_AUTH_PROBLEMS+=("${dep}: OPEN. /mcp answers ${code} without the secret. It runs ${found% *}, most likely an image from before the check: ArgoCD deploys the tag on main, or the image was not rebuilt (incident and security are built only with --adp).${hint}") ;;
+      *) _MCP_AUTH_PROBLEMS+=("${dep}: could not call /mcp, so it is not known whether it is protected (${code}).") ;;
+    esac
+  done
+  if (( ${#_MCP_AUTH_PROBLEMS[@]} == 0 )); then
+    check "MCP servers refuse calls without the gateway's secret"
+  else
+    _warn_mcp_auth
+  fi
+}
+
+_warn_mcp_auth() {
+  local problem
+  (( ${#_MCP_AUTH_PROBLEMS[@]} > 0 )) || return 0
+  warn "MCP servers that did not refuse a call without the gateway's secret (expected 401):"
+  for problem in "${_MCP_AUTH_PROBLEMS[@]}"; do
+    warn "  ${problem}"
   done
 }
 
@@ -2044,6 +2167,10 @@ timer_start "3a-quater. AI Gateway auth"
 info "Preparing the AI Gateway's keys and secrets..."
 _ensure_agent_signing_key || die "Could not prepare the agent token signing key. See the error above, then re-run."
 _ensure_gateway_secret || die "Could not prepare the AI Gateway's MCP secret. See the error above, then re-run."
+# Otherwise step 6 restarts them, once their images are pushed.
+if [[ "$SKIP_MCP" == "true" ]]; then
+  _restart_mcp_servers || die "Could not restart the MCP servers with their new secret. See the error above, then re-run."
+fi
 _sync_backstage_signing_key || die "Could not pass the agent token signing key to Backstage. See the error above, then re-run."
 check "AI Gateway auth ready"
 timer_end "3a-quater. AI Gateway auth"
@@ -3091,9 +3218,9 @@ else
       fi
       if $_st_new; then
         for _ast_dep in idp-mcp-server argocd-mcp-server github-mcp-server qa-mcp-server; do
-          if kubectl get deployment "$_ast_dep" -n services-dev >/dev/null 2>&1; then
-            kubectl rollout restart "deployment/${_ast_dep}" -n services-dev >/dev/null
-          fi
+          # Restarted after the deploy loop, together with any other reason.
+          _mark_restart services-dev "$_ast_dep" \
+            || die "Could not mark ${_ast_dep} for a restart. See the error above, then re-run."
         done
       fi
 
@@ -3314,6 +3441,8 @@ else
     fi
   fi
 
+  _restart_mcp_servers || die "Could not restart the MCP servers that need it. See the error above, then re-run."
+
   # Must run after the deploy loop above, not inside step 3b where the key
   # pair is minted: a Deployment that predates the Secret (or predates a key
   # rotation) needs an explicit restart, and step 6's own fast path skips
@@ -3321,6 +3450,8 @@ else
   # and chart values are unchanged — which is exactly the case where the
   # Langfuse keys are the only thing that changed.
   _restart_workloads_for_langfuse_keys
+
+  _check_mcp_auth
 
   # ── 6b. Self-heal stuck RemoteMCPServers ────────────────────────────────────
   # Runs here, after the MCP servers are actually deployed. It used to run in
@@ -3569,3 +3700,7 @@ if [[ "$SKIP_MCP" == "false" && "$DEPLOY_MODE" == "local" ]]; then
   echo "    ./scripts/setup-runner.sh --repo contract-mcp-server"
   echo ""
 fi
+
+# ── MCP auth result ───────────────────────────────────────────────────────────
+# Repeated here because the first time scrolled past.
+_warn_mcp_auth
