@@ -48,8 +48,9 @@ Use the **contract-assistant** agent in the IDP (Backstage → AI Assistant, or 
 ## Registering the contract manually
 
 ```bash
-SPEC=$(cat contract/openapi.yaml | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()))")
-curl -X POST ${{ values.contractMcpServerUrl }}/mcp \
+curl -sf -X POST ${{ values.contractMcpServerUrl or 'http://contract-mcp-server.idp.local' }}/api/contracts/${{ values.consumerName }} \
   -H 'Content-Type: application/json' \
-  -d "{\"method\":\"tools/call\",\"params\":{\"name\":\"register_contract\",\"arguments\":{\"service_name\":\"${{ values.consumerName }}\",\"version\":\"1.0.0\",\"openapi_spec\":${SPEC}}}}"
+  --data-binary @contract/openapi.yaml
 ```
+
+The version comes from `info.version` in the spec.

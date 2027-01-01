@@ -123,7 +123,7 @@ jobs:
             # CRs. It matched only python-obs, which runs py_compile and never parses
             # YAML, so those manifests were never validated by anything.
             echo "k8s=$(match '^(kubernetes/|observability/alertmanager/|aws/argo-workflows/)')"
-            echo "backstage=$(match '^backstage/(app/|app-config.*\.yaml|Dockerfile)')"
+            echo "backstage=$(match '^(backstage/(app/|app-config.*\.yaml|Dockerfile)|scripts/agent-token\.sh$)')"
             # Narrower than the k8s filter on purpose. Two Backstage scaffolder
             # actions generate KAgent Agent CRs as template strings, and
             # backend/src/modules/__tests__/kagentGeneratedCrs.test.ts checks

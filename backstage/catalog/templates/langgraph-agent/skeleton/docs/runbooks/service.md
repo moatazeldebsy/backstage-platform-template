@@ -10,11 +10,12 @@ kubectl exec deploy/${{ values.name }} -n services-dev -- \
 ```
 
 ```json
-{"status":"ready","mcp_tools":54,"tracing":true}
+{"status":"ready","mcp_tools":5,"tracing":true}
 ```
 
-`mcp_tools: 0` means the AI Gateway is unreachable or serving nothing; `tracing: false` points at
-the `langfuse-otel` secret. Both are covered below.
+`mcp_tools: 0` means this pod has no gateway token, or the AI Gateway is unreachable: the log says
+which. Without a token, check that `${{ values.name }}-gateway-token` exists in `services-dev`, then
+restart the deployment. `tracing: false` points at the `langfuse-otel` secret, covered below.
 
 (This block previously showed an `api_key_configured` field that `/ready` has never returned.)
 

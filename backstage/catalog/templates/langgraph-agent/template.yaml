@@ -121,6 +121,14 @@ spec:
             Model calls through the AI Gateway carry the caller's own LiteLLM key, and LiteLLM
             rejects calls without one (ADR-0010). This mints a virtual key with the budget below
             and mounts it as ANTHROPIC_API_KEY. Needs the AI stack with LiteLLM (the default). Not used with the Ollama backend.
+        provisionGatewayToken:
+          title: Give this agent the platform's tools
+          type: boolean
+          default: true
+          description: >-
+            The AI Gateway shows MCP tools only to callers with a token. This issues one for five
+            read-only tools: catalog search, service metrics, deployments, and ArgoCD app list and
+            health. Without it the agent runs with no tools. Needs the AI stack.
         budgetUsd:
           title: Monthly model spend budget (USD)
           type: number
@@ -253,6 +261,23 @@ spec:
       input:
         platformRepo: moatazeldebsy/backstage-platform-template
 
+    # The app's own token for the AI Gateway's MCP tools, limited to the ones
+    # listed here. Stored like the LiteLLM key below: a Secret in services-dev
+    # locally, Secrets Manager plus the ExternalSecret in the platform PR on AWS.
+    # First, because it refuses a name that belongs to an agent.
+    - id: provision-gateway-token
+      name: Issue AI Gateway token
+      action: idp:provision-agent-token
+      if: ${{ parameters.provisionGatewayToken }}
+      input:
+        serviceName: ${{ parameters.name }}
+        tools:
+          - catalog_search
+          - get_service_metrics
+          - list_deployments
+          - list_apps
+          - get_app_health
+
     # The AI Gateway forwards the caller's own key and LiteLLM checks it
     # (ADR-0010), so the service needs a virtual key of its own. Locally the
     # action writes the <name>-litellm-key Secret into services-dev; on AWS it
@@ -380,6 +405,8 @@ spec:
           # Renders secrets/litellm-key.yaml (an ExternalSecret) only for AWS
           # scaffolds that minted a key.
           litellmKey: ${{ parameters.provisionLitellmKey and parameters.modelBackend !== 'ollama' }}
+          # The same for secrets/gateway-token.yaml.
+          gatewayToken: ${{ parameters.provisionGatewayToken }}
           deployTarget: ${{ parameters.deployTarget }}
           # Full ECR URI from the provision-ecr step. That step is guarded on
           # deployTarget == 'aws', so this renders empty for a local scaffold —

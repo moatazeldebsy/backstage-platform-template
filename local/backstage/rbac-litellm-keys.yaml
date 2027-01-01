@@ -3,10 +3,12 @@
 # idp:provision-litellm-key (idpProvisionLitellmKey.ts) mints a LiteLLM virtual
 # key for llm-app-langfuse, langgraph-agent and ai-agent-kagent, then, on local
 # Kind, stores it with `kubectl apply` as the <service>-litellm-key Secret in
-# services-dev. The base `backstage-read` ClusterRole has no Secret access, so
-# without this the scaffold fails with "cannot get resource secrets".
+# services-dev. idp:provision-agent-token stores langgraph-agent's
+# <service>-gateway-token there the same way. The base `backstage-read`
+# ClusterRole has no Secret access, so without this the scaffold fails with
+# "cannot get resource secrets".
 #
-# On AWS the action writes to Secrets Manager instead, so scripts/bootstrap-ai.sh
+# On AWS both actions write to Secrets Manager instead, so scripts/bootstrap-ai.sh
 # applies this file only on local runs. `kubectl apply` needs get + create +
 # patch. A Role cannot restrict create to particular names, so this covers every
 # Secret in services-dev, and nothing outside it.

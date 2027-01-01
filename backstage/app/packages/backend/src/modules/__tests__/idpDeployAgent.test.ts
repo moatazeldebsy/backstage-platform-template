@@ -20,6 +20,13 @@ jest.mock('../secureTempFile', () => ({
   cleanupSecureTempDir: (...args: any[]) => mockCleanupSecureTempDir(...args),
 }));
 
+const mockApplyAgentToken = jest.fn();
+const mockAssertAgentNameFree = jest.fn();
+jest.mock('../agentToken', () => ({
+  applyAgentToken: (...args: any[]) => mockApplyAgentToken(...args),
+  assertAgentNameFree: (...args: any[]) => mockAssertAgentNameFree(...args),
+}));
+
 import { createDeployAgentAction } from '../idpDeployAgent';
 
 function makeCtx(input: Record<string, unknown>) {
@@ -46,6 +53,8 @@ describe('idp:deploy-agent', () => {
 
   beforeEach(() => {
     mockExecFile.mockReset();
+    mockApplyAgentToken.mockReset().mockResolvedValue(undefined);
+    mockAssertAgentNameFree.mockReset().mockResolvedValue(undefined);
     mockEnsureKubeconfig.mockReset().mockResolvedValue(undefined);
     mockWriteSecureTempFile.mockReset().mockImplementation(async (_prefix: string, filename: string) => ({
       dir: '/tmp/mock-secure-dir',
@@ -65,7 +74,7 @@ describe('idp:deploy-agent', () => {
     expect(mockWriteSecureTempFile).not.toHaveBeenCalled();
   });
 
-  it('applies the CRD via execFile with an args array, not a shell string', async () => {
+  it('creates the CRD via execFile with an args array, not a shell string', async () => {
     succeedOn(() => true);
 
     const { ctx, outputs } = makeCtx({ name: 'my-agent', description: 'test agent' });
@@ -76,19 +85,19 @@ describe('idp:deploy-agent', () => {
     expect(prefix).toBe('agent');
     expect(filename).toBe('my-agent.yaml');
 
-    const applyCall = mockExecFile.mock.calls.find(c => c[1][0] === 'apply');
+    const applyCall = mockExecFile.mock.calls.find(c => c[1][0] === 'create');
     expect(applyCall).toBeDefined();
     // Array args, not a single interpolated string — this is what closes the
     // shell-injection risk that used to exist via `name` in the tmpFile path.
-    expect(applyCall![1]).toEqual(['apply', '-f', '/tmp/mock-secure-dir/my-agent.yaml']);
+    expect(applyCall![1]).toEqual(['create', '--save-config', '-f', '/tmp/mock-secure-dir/my-agent.yaml']);
     expect(typeof applyCall![1]).not.toBe('string');
     expect(outputs.agentUrl).toBeDefined();
   });
 
-  it('always cleans up the temp directory, even when kubectl apply fails', async () => {
+  it('always cleans up the temp directory, even when kubectl create fails', async () => {
     mockExecFile.mockImplementation((_cmd: string, args: string[], _opts: any, cb: any) => {
       if (args[0] === 'cluster-info') return cb(null, { stdout: '', stderr: '' });
-      if (args[0] === 'apply') return cb(new Error('admission webhook denied'));
+      if (args[0] === 'create') return cb(new Error('admission webhook denied'));
       return cb(null, { stdout: '', stderr: '' });
     });
 
@@ -102,5 +111,56 @@ describe('idp:deploy-agent', () => {
     const { ctx } = makeCtx({ name: 'my-agent', description: 'test agent' });
     await action.handler(ctx);
     expect(mockEnsureKubeconfig).toHaveBeenCalledTimes(1);
+  });
+
+  const created = () => mockExecFile.mock.calls.some(c => c[1][0] === 'create');
+
+  it('writes the token for exactly the agent\'s tools before creating the agent', async () => {
+    succeedOn(() => true);
+    mockApplyAgentToken.mockImplementation(async () => expect(created()).toBe(false));
+    const { ctx } = makeCtx({ name: 'my-agent', description: 'test agent', enableScaffolding: true });
+    await action.handler(ctx);
+    expect(mockApplyAgentToken).toHaveBeenCalledWith(
+      'my-agent',
+      ['catalog_search', 'get_service_metrics', 'scaffold_service', 'list_deployments'],
+      'kagent',
+    );
+    expect(created()).toBe(true);
+  });
+
+  it('creates no agent when its token cannot be issued', async () => {
+    succeedOn(() => true);
+    mockApplyAgentToken.mockRejectedValue(new Error('AGENT_TOKEN_SIGNING_KEY is not set'));
+    const { ctx } = makeCtx({ name: 'my-agent', description: 'test agent' });
+    await expect(action.handler(ctx)).rejects.toThrow(/AGENT_TOKEN_SIGNING_KEY/);
+    expect(created()).toBe(false);
+  });
+
+  it('issues no token to an agent without tools', async () => {
+    succeedOn(() => true);
+    const { ctx } = makeCtx({ name: 'my-agent', description: 'x', enableCatalogSearch: false, enableMetrics: false });
+    await action.handler(ctx);
+    expect(mockApplyAgentToken).not.toHaveBeenCalled();
+    expect(created()).toBe(true);
+  });
+
+  it('touches neither token nor agent when the name is taken', async () => {
+    succeedOn(() => true);
+    mockAssertAgentNameFree.mockRejectedValue(new Error('already exists'));
+    const { ctx } = makeCtx({ name: 'cost-agent', description: 'test agent' });
+    await expect(action.handler(ctx)).rejects.toThrow('already exists');
+    expect(mockApplyAgentToken).not.toHaveBeenCalled();
+    expect(created()).toBe(false);
+  });
+
+  // An app's gateway token carries its service name.
+  it('refuses the name of a service in services-dev', async () => {
+    mockExecFile.mockImplementation((_cmd: string, args: string[], _opts: any, cb: any) =>
+      cb(null, { stdout: args.includes('services') ? 'service/orders\n' : '', stderr: '' }),
+    );
+    const { ctx } = makeCtx({ name: 'orders', description: 'test agent' });
+    await expect(action.handler(ctx)).rejects.toThrow(/service named 'orders' already exists/);
+    expect(mockApplyAgentToken).not.toHaveBeenCalled();
+    expect(created()).toBe(false);
   });
 });

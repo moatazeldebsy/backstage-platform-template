@@ -16,7 +16,7 @@ kubectl get agents -n kagent ${{ values.name }}
 kubectl logs -n kagent deploy/kagent-controller --tail=50
 
 # Check MCP server connectivity
-kubectl get remotemcpservers -n kagent idp-mcp-server
+kubectl get remotemcpservers -n kagent ai-gateway
 ```
 
 ---

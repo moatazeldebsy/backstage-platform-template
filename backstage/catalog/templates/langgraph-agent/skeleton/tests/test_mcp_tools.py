@@ -16,6 +16,8 @@ from src import mcp_tools
 @pytest.fixture(autouse=True)
 def fresh_cache(monkeypatch):
     monkeypatch.setattr(mcp_tools, "_TOOLS_CACHE", None)
+    monkeypatch.delenv("MCP_SERVERS", raising=False)
+    monkeypatch.setenv("MCP_GATEWAY_AUTHORIZATION", "Bearer a.b.c")
 
 
 def fake_client_module(monkeypatch, get_tools):
@@ -75,6 +77,45 @@ def test_loads_tools_from_every_endpoint_and_caches_them(monkeypatch):
     # Second call is served from the cache — no new session with the servers.
     assert asyncio.run(mcp_tools.load_mcp_tools()) == ["tool-a", "tool-b"]
     assert calls["n"] == 1
+
+
+def test_sends_the_gateway_token_to_the_gateway(monkeypatch):
+    async def get_tools():
+        return ["tool-a"]
+
+    seen = fake_client_module(monkeypatch, get_tools)
+    assert asyncio.run(mcp_tools.load_mcp_tools()) == ["tool-a"]
+    headers = seen["connections"]["platform"]["headers"]
+    assert headers["Authorization"] == "Bearer a.b.c"
+
+
+def test_other_servers_do_not_get_the_gateway_token(monkeypatch):
+    monkeypatch.setenv("MCP_SERVERS", "other=http://other:8080/mcp")
+
+    async def get_tools():
+        return ["tool-a"]
+
+    seen = fake_client_module(monkeypatch, get_tools)
+    assert asyncio.run(mcp_tools.load_mcp_tools()) == ["tool-a"]
+    assert "Authorization" not in seen["connections"]["other"]["headers"]
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_no_gateway_token_means_no_tools_and_one_warning(monkeypatch, caplog, value):
+    if value is None:
+        monkeypatch.delenv("MCP_GATEWAY_AUTHORIZATION")
+    else:
+        monkeypatch.setenv("MCP_GATEWAY_AUTHORIZATION", value)
+
+    async def get_tools():
+        raise AssertionError("called the gateway without a token")
+
+    seen = fake_client_module(monkeypatch, get_tools)
+    assert asyncio.run(mcp_tools.load_mcp_tools()) == []
+    assert asyncio.run(mcp_tools.load_mcp_tools()) == []
+    assert "connections" not in seen
+    warnings = [r for r in caplog.records if "MCP_GATEWAY_AUTHORIZATION" in r.message]
+    assert len(warnings) == 1
 
 
 def test_unreachable_servers_mean_no_tools_not_an_error(monkeypatch):

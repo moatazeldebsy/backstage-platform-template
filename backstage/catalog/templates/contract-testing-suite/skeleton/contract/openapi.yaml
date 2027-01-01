@@ -7,9 +7,9 @@ info:
     any endpoint listed here must remain compatible in the provider.
 
     Register this spec with the IDP contract registry:
-      curl -X POST ${{ values.contractMcpServerUrl }}/mcp \
+      curl -sf -X POST ${{ values.contractMcpServerUrl or 'http://contract-mcp-server.idp.local' }}/api/contracts/${{ values.consumerName }} \
         -H 'Content-Type: application/json' \
-        -d '{"method":"tools/call","params":{"name":"register_contract","arguments":{"service_name":"${{ values.consumerName }}","version":"1.0.0","openapi_spec":"<spec-content>"}}}'
+        --data-binary @contract/openapi.yaml
   version: "1.0.0"
   contact:
     name: ${{ values.owner }}

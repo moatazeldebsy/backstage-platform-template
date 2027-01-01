@@ -73,6 +73,9 @@ services:
       # Sent by idpApprovalDecision.ts on approve/deny; approval-service refuses
       # decisions without it. Written to local/backstage/.env by bootstrap-ai.sh --adp.
       APPROVAL_SERVICE_DECIDER_TOKEN: ${APPROVAL_SERVICE_DECIDER_TOKEN:-}
+      # Signs the AI Gateway tokens of scaffolded agents and apps (agentToken.ts).
+      # Written to local/backstage/.env by bootstrap-ai.sh.
+      AGENT_TOKEN_SIGNING_KEY: ${AGENT_TOKEN_SIGNING_KEY:-}
       # Each agent's own A2A endpoint (local/kagent/ingress-agents.yaml), used by
       # idpAiIdentityProxy.ts so X-Backstage-User reaches the MCP servers.
       KAGENT_AGENT_URL: "http://kagent-agents.idp.local/{agent}/"
@@ -143,6 +146,8 @@ services:
       # proxy loops back into Backstage's own port 3000 instead of reaching
       # LiteLLM's Service.
       - "litellm.idp.local:host-gateway"
+      # idp:setup-contract-testing calls its MCP tool through the AI Gateway.
+      - "ai-gateway.idp.local:host-gateway"
       - "idp-assistant.idp.local:host-gateway"
       - "idp-mcp-server.idp.local:host-gateway"
       - "contract-mcp-server.idp.local:host-gateway"

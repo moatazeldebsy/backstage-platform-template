@@ -4,39 +4,54 @@ import { createTemplateAction } from '@backstage/plugin-scaffolder-node';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
+import { applyAgentToken, assertAgentNameFree } from './agentToken';
 import { ensureKubeconfig, kubeEnv } from './kubeconfig';
 import { writeSecureTempFile, cleanupSecureTempDir } from './secureTempFile';
 
 const execFileAsync = promisify(execFile);
 
+interface AgentTools {
+  enableCatalogSearch: boolean;
+  enableMetrics: boolean;
+  enableScaffolding: boolean;
+}
+
+function agentToolNames(opts: AgentTools): string[] {
+  const toolNames: string[] = [];
+  if (opts.enableCatalogSearch) toolNames.push('catalog_search');
+  if (opts.enableMetrics) toolNames.push('get_service_metrics');
+  if (opts.enableScaffolding) toolNames.push('scaffold_service', 'list_deployments');
+  return toolNames;
+}
+
 // Exported for __tests__/kagentGeneratedCrs.test.ts, which checks the CRs this
 // builds against what kubernetes/kagent/ actually defines. The two drifted once
 // already (ADR-0007 consolidated eight RemoteMCPServers into one and this kept
 // naming a deleted server), and nothing caught it.
-export function buildAgentYaml(opts: {
-  name: string;
-  description: string;
-  modelConfig: string;
-  enableCatalogSearch: boolean;
-  enableMetrics: boolean;
-  enableScaffolding: boolean;
-}): string {
-  const { name, description, modelConfig, enableCatalogSearch, enableMetrics, enableScaffolding } = opts;
-  const hasTools = enableCatalogSearch || enableMetrics || enableScaffolding;
-
-  const toolNames: string[] = [];
-  if (enableCatalogSearch) toolNames.push('catalog_search');
-  if (enableMetrics) toolNames.push('get_service_metrics');
-  if (enableScaffolding) toolNames.push('scaffold_service', 'list_deployments');
+export function buildAgentYaml(
+  opts: { name: string; description: string; modelConfig: string } & AgentTools,
+): string {
+  const { name, modelConfig } = opts;
+  // On one line: a line break could add YAML of its own, such as another
+  // agent's token Secret. \u0085 is a line break in YAML but not in \s.
+  const description = opts.description.replace(/[\s\u0085]+/g, ' ');
+  const toolNames = agentToolNames(opts);
 
   // `ai-gateway`, not `idp-mcp-server`. The eight per-server RemoteMCPServer CRs
   // were consolidated into the single AI Gateway one (ADR-0007); referencing a
   // name that no longer exists leaves the generated Agent stuck at
   // `Accepted: False` with no obvious cause. Tool names are unchanged because
   // the gateway federates with prefixMode: never.
-  const toolsBlock = hasTools
+  const toolsBlock = toolNames.length
     ? `    tools:
       - type: McpServer
+        # Its token for the AI Gateway, limited to toolNames below.
+        headersFrom:
+          - name: Authorization
+            valueFrom:
+              type: Secret
+              name: ${name}-gateway-token
+              key: authorization
         mcpServer:
           kind: RemoteMCPServer
           name: ai-gateway
@@ -140,11 +155,31 @@ export function createDeployAgentAction() {
         throw new Error(`Cannot reach the cluster: ${e.message}`);
       }
 
+      // The agent's token carries its name, so the name must be nobody else's.
+      await assertAgentNameFree(name);
+      // Apps in services-dev have tokens too (idp:provision-agent-token).
+      const { stdout: service } = await execFileAsync(
+        'kubectl',
+        ['get', 'services', '-n', 'services-dev', '-l', `backstage.io/kubernetes-id=${name}`, '-o', 'name'],
+        { env: kubeEnv, timeout: 30_000 },
+      );
+      if (service.trim()) {
+        throw new Error(`A service named '${name}' already exists. Choose another name.`);
+      }
+
+      const toolNames = agentToolNames({ enableCatalogSearch, enableMetrics, enableScaffolding });
+      if (toolNames.length) {
+        await applyAgentToken(name, toolNames, 'kagent');
+        ctx.logger.info(`Issued an AI Gateway token for: ${toolNames.join(', ')}`);
+      }
+
       const yaml = buildAgentYaml({ name, description, modelConfig, enableCatalogSearch, enableMetrics, enableScaffolding });
 
       const { dir, filePath: tmpFile } = await writeSecureTempFile('agent', `${name}.yaml`, yaml);
       try {
-        const { stdout, stderr } = await execFileAsync('kubectl', ['apply', '-f', tmpFile], { env: kubeEnv, timeout: 30_000 });
+        // create, not apply: it fails if the agent has appeared since the check.
+        // --save-config lets the team `kubectl apply` its own copy later.
+        const { stdout, stderr } = await execFileAsync('kubectl', ['create', '--save-config', '-f', tmpFile], { env: kubeEnv, timeout: 30_000 });
         if (stdout) ctx.logger.info(stdout.trim());
         if (stderr) ctx.logger.warn(stderr.trim());
       } finally {

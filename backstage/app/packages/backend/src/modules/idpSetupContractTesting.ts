@@ -4,6 +4,7 @@ import { createTemplateAction } from '@backstage/plugin-scaffolder-node';
 import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
 
+import { applyAgentToken, redactTokens, signAgentToken } from './agentToken';
 import { ensureKubeconfig, kubeEnv } from './kubeconfig';
 import { writeSecureTempFile, cleanupSecureTempDir } from './secureTempFile';
 
@@ -64,6 +65,13 @@ env:
     value: "0"
   - name: K8S_API
     value: "https://kubernetes.default.svc"
+  # The secret the AI Gateway sends. Without it the server refuses /mcp.
+  - name: MCP_GATEWAY_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: mcp-gateway-auth
+        key: MCP_GATEWAY_TOKEN
+        optional: true
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: false
@@ -78,6 +86,20 @@ backstage:
 podLabels:
   backstage.io/kubernetes-id: contract-mcp-server
 `;
+
+const CONTRACT_AGENT_TOOLS = [
+  'fetch_service_contract',
+  'auto_discover_contracts',
+  'register_contract',
+  'get_contract',
+  'list_contracts',
+  'generate_contract_tests',
+  'validate_compatibility',
+  'detect_breaking_changes',
+  'get_compatibility_report',
+  'catalog_search',
+  'list_deployments',
+];
 
 // Exported for __tests__/kagentGeneratedCrs.test.ts — see the note in
 // idpDeployAgent.ts.
@@ -109,6 +131,13 @@ spec:
       - get_compatibility_report: Full compatibility matrix for a provider service
     tools:
       - type: McpServer
+        # Its token for the AI Gateway, limited to toolNames below.
+        headersFrom:
+          - name: Authorization
+            valueFrom:
+              type: Secret
+              name: contract-assistant-gateway-token
+              key: authorization
         mcpServer:
           kind: RemoteMCPServer
           name: ai-gateway
@@ -116,48 +145,74 @@ spec:
           # Who the agent acts for, set by Backstage's idp-ai-identity proxy.
           allowedHeaders: [x-backstage-user, x-agent-id]
           toolNames:
-            - fetch_service_contract
-            - auto_discover_contracts
-            - register_contract
-            - get_contract
-            - list_contracts
-            - generate_contract_tests
-            - validate_compatibility
-            - detect_breaking_changes
-            - get_compatibility_report
-            - catalog_search
-            - list_deployments
+${CONTRACT_AGENT_TOOLS.map(t => `            - ${t}`).join('\n')}
 `;
 }
 
-async function callMcpTool(
-  serverUrl: string,
+// Calls one MCP tool through the AI Gateway, with a token for that tool alone.
+// Errors say which step failed.
+async function callGatewayTool(
   toolName: string,
   args: Record<string, unknown>,
-): Promise<Record<string, unknown> | null> {
-  const res = await fetch(`${serverUrl}/mcp`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json, text/event-stream',
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name: toolName, arguments: args },
-    }),
-    signal: AbortSignal.timeout(15000),
-  });
-  const text = await res.text();
-  const dataLine = text.split('\n').find(l => l.startsWith('data: '));
-  if (!dataLine) return null;
-  const envelope = JSON.parse(dataLine.slice(6)) as {
-    result?: { content?: Array<{ text?: string }> };
+): Promise<Record<string, unknown>> {
+  // LOCAL: the ingress (extra_hosts in docker-compose.yml). AWS: in-cluster DNS,
+  // set in aws/backstage/deployment.yaml.
+  const url = `${process.env.AI_GATEWAY_BASE_URL ?? 'http://ai-gateway.idp.local'}/mcp`;
+  // No Agent or app can have a name with a colon.
+  const token = signAgentToken('backstage:contract-setup', [toolName], 300);
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
   };
-  const rawText = envelope.result?.content?.[0]?.text;
-  if (!rawText) return null;
-  return JSON.parse(rawText) as Record<string, unknown>;
+  const post = async (method: string, body: Record<string, unknown>) => {
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { ...headers },
+        body: JSON.stringify({ jsonrpc: '2.0', method, ...body }),
+        signal: AbortSignal.timeout(15000),
+      });
+      text = await res.text();
+    } catch (e: any) {
+      throw new Error(`${method}: no answer from the AI Gateway at ${url} (${e.cause?.message ?? e.message})`);
+    }
+    if (!res.ok) throw new Error(`${method}: the AI Gateway answered HTTP ${res.status} ${text.slice(0, 200)}`);
+    return { res, text };
+  };
+
+  const { res } = await post('initialize', {
+    id: 1,
+    params: {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'backstage', version: '1.0.0' },
+    },
+  });
+  const session = res.headers.get('mcp-session-id');
+  if (session) headers['Mcp-Session-Id'] = session;
+  await post('notifications/initialized', {});
+  const { text } = await post('tools/call', { id: 2, params: { name: toolName, arguments: args } });
+
+  // Either one JSON body or a stream of `data:` lines, which can hold notifications too.
+  const reply = (text.startsWith('{') ? [text] : text.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5)))
+    .map(json => JSON.parse(json) as {
+      error?: { message?: string };
+      result?: { isError?: boolean; content?: Array<{ text?: string }> };
+    })
+    .find(message => message.result || message.error);
+  if (reply?.error) throw new Error(`tools/call: ${reply.error.message}`);
+  const output = reply?.result?.content?.[0]?.text;
+  if (!output) throw new Error('tools/call: no result in the answer');
+  if (reply.result?.isError) throw new Error(`${toolName}: ${output}`);
+  try {
+    return JSON.parse(output) as Record<string, unknown>;
+  } catch {
+    // The tool explains a failure in plain text.
+    throw new Error(`${toolName}: ${output}`);
+  }
 }
 
 const EXEC_TIMEOUT_FAST_MS = 10_000;
@@ -271,17 +326,29 @@ export function createSetupContractTestingAction() {
       );
 
       // ── Step 4: Apply KAgent Agent CRD (idempotent) ───────────────────────
-      ctx.logger.info('Applying KAgent contract-assistant Agent CRD...');
-      const { dir: agentDir, filePath: agentFile } = await writeSecureTempFile(
-        'contract-agent',
-        'agent.yaml',
-        buildContractAgentYaml(),
+      // bootstrap-ai.sh deploys the same agent with more tools, so an existing
+      // one, and its token, stay as they are.
+      const { stdout: existingAgent } = await execFileAsync(
+        'kubectl',
+        ['get', 'agents.kagent.dev', 'contract-assistant', '-n', 'kagent', '--ignore-not-found', '-o', 'name'],
+        { env: kubeEnv, timeout: EXEC_TIMEOUT_FAST_MS },
       );
-      try {
-        const { stdout } = await execFileAsync('kubectl', ['apply', '-f', agentFile], { env: kubeEnv, timeout: EXEC_TIMEOUT_FAST_MS });
-        ctx.logger.info(stdout.trim());
-      } finally {
-        await cleanupSecureTempDir(agentDir);
+      if (existingAgent.trim()) {
+        ctx.logger.info('KAgent contract-assistant already deployed — leaving it as it is');
+      } else {
+        ctx.logger.info('Applying KAgent contract-assistant Agent CRD...');
+        await applyAgentToken('contract-assistant', CONTRACT_AGENT_TOOLS, 'kagent');
+        const { dir: agentDir, filePath: agentFile } = await writeSecureTempFile(
+          'contract-agent',
+          'agent.yaml',
+          buildContractAgentYaml(),
+        );
+        try {
+          const { stdout } = await execFileAsync('kubectl', ['apply', '-f', agentFile], { env: kubeEnv, timeout: EXEC_TIMEOUT_FAST_MS });
+          ctx.logger.info(stdout.trim());
+        } finally {
+          await cleanupSecureTempDir(agentDir);
+        }
       }
 
       // ── Step 5: Wait for contract-mcp-server to be ready ─────────────────
@@ -315,12 +382,12 @@ export function createSetupContractTestingAction() {
       if (ready && targetService) {
         ctx.logger.info(`Fetching contract from ${targetService}...`);
         try {
-          const result = await callMcpTool(contractServerUrl, 'fetch_service_contract', {
+          const result = await callGatewayTool('fetch_service_contract', {
             service_name: targetService,
             namespace: targetNamespace,
             port: targetPort,
           });
-          if (result?.discovered) {
+          if (result.discovered) {
             contractRegistered = true;
             discoveredPaths = (result.paths as string[] | undefined) ?? [];
             ctx.logger.info(
@@ -333,7 +400,7 @@ export function createSetupContractTestingAction() {
             );
           }
         } catch (e: any) {
-          ctx.logger.warn(`Contract fetch failed: ${e.message}`);
+          ctx.logger.warn(`Contract for ${targetService} not registered: ${redactTokens(String(e.message))}`);
         }
       }
 

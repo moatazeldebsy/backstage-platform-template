@@ -29,8 +29,14 @@ rules:
   - apiGroups: [kagent.dev]
     resources: [agents, mcpservers]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Each agent's <name>-gateway-token (agentToken.ts). create only: get and patch
+  # both return the Secret, and this namespace holds the model keys and the key
+  # that signs the tokens. Backstage's Kubernetes proxy acts with these rights.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
   # Read-only on what a generated Agent references: modelConfig by name, and
-  # the idp-mcp-server RemoteMCPServer it binds tools from. Creating an Agent
+  # the ai-gateway RemoteMCPServer it binds tools from. Creating an Agent
   # does not require these, but they let the actions verify a reference exists
   # instead of applying a manifest that silently never reconciles.
   - apiGroups: [kagent.dev]
