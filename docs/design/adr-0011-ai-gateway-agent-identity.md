@@ -140,7 +140,11 @@ Backstage. App tokens have to be issued by hand.
 - Only the platform team can use Backstage's Kubernetes proxy, which acts with
   Backstage's own rights. Everyone else loses pod logs in the Kubernetes tab, and
   sees demo data on the KAgent page.
-- Deleting an agent or app leaves its token's Secret. Scaffolding the same name
-  again is refused until the platform team deletes it.
+- An agent scaffolded by Backstage owns its token's Secret, so Kubernetes deletes
+  both together. Any other agent's Secret, and an app's, stays when the agent or app
+  is deleted. Scaffolding the same name again is refused until the platform team
+  deletes it. The `decommission-service` template says when one is left.
+- Deleting the Secret doesn't revoke the token. A copy of it works until it expires:
+  see "Revoke one token".
 - **The user an agent acts for is still not verified.** `X-Backstage-User` can be
   forged by anything that can call an agent directly.

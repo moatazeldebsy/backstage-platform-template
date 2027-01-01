@@ -22,6 +22,9 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     Deploy the new contract server first. A PreSync check that can't run now fails.
   - Only the platform team can use Backstage's Kubernetes proxy. Others lose pod
     logs in the Kubernetes tab.
+- **Decommissioning an agent removes it from the cluster.** `decommission-service`
+  deletes the KAgent Agent, and Kubernetes deletes its gateway token with it. For an
+  app, or an agent that doesn't own its token, the result says which Secret to delete.
 - **AI Gateway console needs a login.** agentgateway is upgraded from 1.5.0 to
   1.9.0. The console, whose API can change the gateway's config, moves off the
   port agents use to port 15001, and the admin port is localhost-only.

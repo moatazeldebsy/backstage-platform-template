@@ -176,23 +176,45 @@ export function createDeployAgentAction() {
       // The agent's token carries its name, so the name must be nobody else's.
       await assertAgentNameFree(name);
 
-      const toolNames = agentToolNames({ enableCatalogSearch, enableMetrics, enableScaffolding });
+      const kubectlWithYaml = async (args: string[], yaml: string, output: string[] = []) => {
+        const { dir, filePath } = await writeSecureTempFile('agent', `${name}.yaml`, yaml);
+        try {
+          const { stdout, stderr } = await execFileAsync('kubectl', [...args, '-f', filePath, ...output], { env: kubeEnv, timeout: 30_000 });
+          if (stderr) ctx.logger.warn(stderr.trim());
+          return stdout.trim();
+        } finally {
+          await cleanupSecureTempDir(dir);
+        }
+      };
+
+      // Without tools at first. The token's Secret belongs to the Agent, so the
+      // Agent has to exist before it, and KAgent rejects an Agent whose Secret is
+      // missing and looks again only when the spec changes.
+      // create, not apply: it fails if the agent has appeared since the check.
+      // --save-config lets the apply below, and the team's own, remove fields.
+      const agent = { name, description, modelConfig };
+      const uid = await kubectlWithYaml(
+        ['create', '--save-config'],
+        buildAgentYaml({ ...agent, enableCatalogSearch: false, enableMetrics: false, enableScaffolding: false }),
+        ['-o', 'jsonpath={.metadata.uid}'],
+      );
+
+      const tools = { enableCatalogSearch, enableMetrics, enableScaffolding };
+      const toolNames = agentToolNames(tools);
       if (toolNames.length) {
-        await applyAgentToken(name, toolNames, 'kagent');
-        ctx.logger.info(`Issued an AI Gateway token for: ${toolNames.join(', ')}`);
-      }
-
-      const yaml = buildAgentYaml({ name, description, modelConfig, enableCatalogSearch, enableMetrics, enableScaffolding });
-
-      const { dir, filePath: tmpFile } = await writeSecureTempFile('agent', `${name}.yaml`, yaml);
-      try {
-        // create, not apply: it fails if the agent has appeared since the check.
-        // --save-config lets the team `kubectl apply` its own copy later.
-        const { stdout, stderr } = await execFileAsync('kubectl', ['create', '--save-config', '-f', tmpFile], { env: kubeEnv, timeout: 30_000 });
-        if (stdout) ctx.logger.info(stdout.trim());
-        if (stderr) ctx.logger.warn(stderr.trim());
-      } finally {
-        await cleanupSecureTempDir(dir);
+        try {
+          await applyAgentToken(name, toolNames, 'kagent', uid);
+          ctx.logger.info(`Issued an AI Gateway token for: ${toolNames.join(', ')}`);
+          await kubectlWithYaml(['apply'], buildAgentYaml({ ...agent, ...tools }));
+        } catch (e: any) {
+          // Its token goes with it, so the same name can be used again.
+          await execFileAsync(
+            'kubectl',
+            ['delete', 'agents.kagent.dev', name, '-n', 'kagent', '--ignore-not-found', '--wait=false'],
+            { env: kubeEnv, timeout: 30_000 },
+          ).catch(err => ctx.logger.warn(`Could not remove the unfinished agent '${name}': ${err.message}`));
+          throw e;
+        }
       }
 
       const kagentUrl = process.env.KAGENT_EXTERNAL_URL ?? 'http://kagent.idp.local';

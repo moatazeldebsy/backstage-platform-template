@@ -15,6 +15,15 @@ jest.mock('@backstage/catalog-client', () => ({
   })),
 }));
 
+const mockExecFile = jest.fn();
+jest.mock('child_process', () => ({
+  ...jest.requireActual('child_process'),
+  execFile: (...args: any[]) => mockExecFile(...args),
+}));
+jest.mock('../kubeconfig', () => ({ ensureKubeconfig: jest.fn(), kubeEnv: {} }));
+
+import * as fs from 'fs';
+import * as path from 'path';
 import { createDecommissionServiceAction } from '../idpDecommissionService';
 import { DefaultGithubCredentialsProvider } from '@backstage/integration';
 
@@ -71,6 +80,7 @@ describe('idp:decommission-service', () => {
 
   beforeEach(() => {
     mockGetEntityByName.mockReset();
+    mockExecFile.mockReset().mockImplementation((_cmd, _args, _opts, cb) => cb(null, { stdout: '', stderr: '' }));
     mockGetCredentials.mockReset().mockResolvedValue({ token: 'gh-integration-token' });
     options.discovery.getBaseUrl.mockClear();
     options.auth.getPluginRequestToken.mockClear();
@@ -277,6 +287,79 @@ describe('idp:decommission-service', () => {
     await action.handler(ctx);
     expect(fetchMock.mock.calls[1][1].method).toBe('DELETE');
     expect(outputs.summary).toContain('deleted');
+  });
+
+  describe('agent and gateway token', () => {
+    const run = async (name: string, type: string, entityRef = `component:default/${name}`) => {
+      mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
+      mockFetchSequence([
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: {} }, spec: { type } } },
+        { ok: true, status: 204 }, // unregister
+      ]);
+      const { ctx, outputs } = makeCtx({ entityRef, action: 'archive', confirmationText: name });
+      await action.handler(ctx);
+      return { ctx, summary: outputs.summary as string };
+    };
+    const deletes = () => mockExecFile.mock.calls.map(c => c[1]).filter(a => a[0] === 'delete');
+    const tokenLeft = () =>
+      mockExecFile.mockImplementation((_cmd, args, _opts, cb) =>
+        args[0] === 'create' ? cb(new Error('already exists')) : cb(null, { stdout: '', stderr: '' }),
+      );
+
+    it('deletes the Agent, which takes its token with it', async () => {
+      const { summary } = await run('my-agent', 'ai-agent');
+      expect(deletes()).toEqual([
+        ['delete', 'agents.kagent.dev', 'my-agent', '-n', 'kagent', '--ignore-not-found', '--timeout=20s'],
+      ]);
+      expect(summary).toContain("Agent 'my-agent' was deleted from KAgent.");
+      expect(summary).not.toContain('kubectl');
+    });
+
+    it.each(['cost-agent', 'kagent-controller'])('never deletes the platform\'s own %s', async name => {
+      const { ctx } = await run(name, 'ai-agent');
+      expect(deletes()).toEqual([]);
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('reserved for the platform'));
+    });
+
+    // An Agent of that name would be someone else's.
+    it.each([
+      ['a service', 'service', undefined],
+      ['an entity outside component:default', 'ai-agent', 'component:other/payments-api'],
+    ])('deletes no Agent for %s', async (_case, type, ref) => {
+      await run('payments-api', type, ref);
+      expect(deletes()).toEqual([]);
+    });
+
+    it("says how to remove an app's token, which Backstage may not delete", async () => {
+      tokenLeft();
+      const { summary } = await run('my-app', 'service');
+      expect(deletes()).toEqual([]);
+      expect(summary).toContain('kubectl delete secret my-app-gateway-token -n services-dev');
+    });
+
+    it('says so when an agent leaves its token behind', async () => {
+      tokenLeft();
+      const { summary } = await run('my-agent', 'ai-agent');
+      expect(summary).toContain('kubectl delete secret my-agent-gateway-token -n kagent');
+    }, 15_000);
+
+    it('warns but does not fail when the cluster does not answer', async () => {
+      mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => cb(new Error('connection refused')));
+      const { ctx, summary } = await run('my-agent', 'ai-agent');
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('connection refused'));
+      expect(summary).toContain('kubectl delete agents.kagent.dev my-agent -n kagent');
+    });
+  });
+
+  // Backstage shows step names as they are, without filling in parameters.
+  it('has no placeholders in the step names of its template', () => {
+    const template = fs.readFileSync(
+      path.resolve(__dirname, '../../../../../../catalog/templates/decommission-service/template.yaml'),
+      'utf8',
+    );
+    const names = [...template.matchAll(/^ {6}name: (.+)$/gm)].map(m => m[1]);
+    expect(names.length).toBeGreaterThan(1);
+    expect(names.filter(n => n.includes('${{'))).toEqual([]);
   });
 
   describe('LiteLLM key revocation', () => {

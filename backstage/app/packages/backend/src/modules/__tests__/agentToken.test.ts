@@ -20,6 +20,7 @@ jest.mock('../secureTempFile', () => ({
 }));
 
 import {
+  agentTokenExists,
   applyAgentToken,
   assertAgentNameFree,
   assertNoAgentToken,
@@ -143,6 +144,24 @@ describe('applyAgentToken', () => {
     expect(mockCleanupSecureTempDir).toHaveBeenCalledWith('/tmp/d');
   });
 
+  // Kubernetes then deletes the Secret together with the Agent. Backstage can't.
+  it('makes the Agent own its Secret', async () => {
+    await applyAgentToken('my-agent', [], 'kagent', '979a3955-30b5-4d4a-9b54-e0406632e8a3');
+    expect(mockWriteSecureTempFile.mock.calls[0][2]).toContain(
+      `  ownerReferences:
+    - apiVersion: kagent.dev/v1alpha2
+      kind: Agent
+      name: my-agent
+      uid: 979a3955-30b5-4d4a-9b54-e0406632e8a3
+`,
+    );
+  });
+
+  it('refuses an owner uid that is not a UUID', async () => {
+    await expect(applyAgentToken('my-agent', [], 'kagent', 'x\n  y: z')).rejects.toThrow(/uid/);
+    expect(mockWriteSecureTempFile).not.toHaveBeenCalled();
+  });
+
   // Agents and apps can share a name; approvals and the audit log go by sub.
   it('names an app apart from an agent', async () => {
     await applyAgentToken('cost-agent', ['a_tool'], 'services-dev');
@@ -252,6 +271,20 @@ describe('assertAgentNameFree', () => {
       cb(new Error(`error: the server doesn't have a resource type "agents"`)),
     );
     await expect(assertAgentNameFree('mine')).resolves.toBeUndefined();
+  });
+});
+
+describe('agentTokenExists', () => {
+  it('asks in the given namespace', async () => {
+    await expect(agentTokenExists('mine', 'services-dev')).resolves.toBe(false);
+    expect(mockExecFile.mock.calls.map(c => c[1])).toEqual([
+      ['create', 'secret', 'generic', 'mine-gateway-token', '-n', 'services-dev', '--dry-run=server', '-o', 'name'],
+    ]);
+  });
+
+  it('finds one', async () => {
+    mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => cb(new Error('secrets "mine-gateway-token" already exists')));
+    await expect(agentTokenExists('mine', 'kagent')).resolves.toBe(true);
   });
 });
 

@@ -12,6 +12,9 @@
  *    idp-services ApplicationSet keeps deploying a decommissioned service.
  * 6. Revoking the service's LiteLLM virtual key, if it has one. Template keys
  *    don't expire, so without this a decommissioned service's key stays valid.
+ * 7. Deleting its KAgent Agent, if it is one. Kubernetes deletes the Agent's AI
+ *    Gateway token with it. An app's token is only reported: Backstage has no
+ *    right to delete Secrets.
  */
 import { createBackendModule, coreServices } from '@backstage/backend-plugin-api';
 import { scaffolderActionsExtensionPoint } from '@backstage/plugin-scaffolder-node';
@@ -22,6 +25,7 @@ import {
 } from '@backstage/integration';
 import { CatalogClient } from '@backstage/catalog-client';
 import { parseEntityRef } from '@backstage/catalog-model';
+import { agentTokenExists, deleteAgent } from './agentToken';
 import { revokeLitellmKey } from './idpProvisionLitellmKey';
 
 type CatalogLocation = { id: string; type: string; target: string };
@@ -124,6 +128,56 @@ export function resolveRepoToDecommission(
   throw new Error(
     `Cannot verify that ${projectSlug} belongs to this entity: it was registered from ${managedByLocation || 'an unknown location'}, not a plain GitHub URL or a test suite in the platform repo.`,
   );
+}
+
+/**
+ * Deletes the Agent `name` if `isAgent`, and returns what to tell the user about
+ * it and about a gateway token that is left. Never throws: the repo and the
+ * catalog entity are already gone.
+ */
+async function removeAgentAndCheckToken(
+  name: string,
+  isAgent: boolean,
+  logger: { info(m: string): void; warn(m: string): void },
+): Promise<string> {
+  const notes: string[] = [];
+  const warn = (message: string) => {
+    logger.warn(message);
+    notes.push(message);
+  };
+
+  if (isAgent) {
+    try {
+      await deleteAgent(name);
+      notes.push(`Agent '${name}' was deleted from KAgent.`);
+      logger.info(notes[0]);
+    } catch (e: any) {
+      warn(
+        `Could not delete the agent '${name}' (${e.message}). If it should go, run: ` +
+          `kubectl delete agents.kagent.dev ${name} -n kagent`,
+      );
+      return notes.join(' ');
+    }
+  }
+
+  const namespace = isAgent ? 'kagent' : 'services-dev';
+  try {
+    let left = await agentTokenExists(name, namespace);
+    // Kubernetes deletes an Agent's Secret a moment after the Agent.
+    for (let i = 0; isAgent && left && i < 5; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      left = await agentTokenExists(name, namespace);
+    }
+    if (left) {
+      warn(
+        `Its AI Gateway token is still stored, and Backstage may not delete it. Once '${name}' no longer runs, ask the platform team to run: ` +
+          `kubectl delete secret ${name}-gateway-token -n ${namespace}`,
+      );
+    }
+  } catch (e: any) {
+    logger.warn(e.message);
+  }
+  return notes.join(' ');
 }
 
 export function createDecommissionServiceAction(options: {
@@ -247,6 +301,7 @@ export function createDecommissionServiceAction(options: {
       let ghOwner: string = '';
       let ghRepo: string = '';
       let litellmKeyId: string = '';
+      let entityType: string | undefined;
       let projectSlug: string | undefined;
       let managedByLocation: string = '';
 
@@ -262,7 +317,9 @@ export function createDecommissionServiceAction(options: {
         }
         const entity = (await entityResp.json()) as {
           metadata: { uid: string; annotations?: Record<string, string> };
+          spec?: { type?: string };
         };
+        entityType = entity.spec?.type;
         entityUid = entity.metadata.uid;
         originLocation =
           entity.metadata.annotations?.['backstage.io/managed-by-origin-location'] ?? '';
@@ -498,14 +555,16 @@ export function createDecommissionServiceAction(options: {
       // Step 7: Revoke the LiteLLM virtual key. Best-effort like step 6: the
       // service is already gone from GitHub and the catalog, so a failure is
       // reported with what to do rather than failing the run.
+      //
+      // Key aliases, Agents and token Secrets go by bare names, so only the
+      // entity the templates create, component:default/<name>, may claim them:
+      // an entity of another kind or namespace with the same name could
+      // otherwise take a real service's.
+      const ownsName = kind.toLowerCase() === 'component' && namespace === 'default';
       if (litellmKeyId) {
         // name is the service's key_alias (idp:provision-litellm-key uses the
-        // template's name parameter for both). Aliases are bare names, so only
-        // the entity the templates create, component:default/<name>, may claim
-        // one: an entity of another kind or namespace with the same name could
-        // otherwise carry a real service's key id and pass the alias check.
-        const ownsAlias = kind.toLowerCase() === 'component' && namespace === 'default';
-        const problem = ownsAlias
+        // template's name parameter for both).
+        const problem = ownsName
           ? await revokeLitellmKey(litellmKeyId, name)
           : `only component:default/<name> entities have template-minted keys, and this is ${kind}:${namespace}/${name}`;
         if (problem) {
@@ -517,13 +576,18 @@ export function createDecommissionServiceAction(options: {
         }
       }
 
+      // Step 8: Remove the KAgent Agent and look for a leftover gateway token.
+      const agentInfo = ownsName
+        ? await removeAgentAndCheckToken(name, entityType === 'ai-agent', ctx.logger)
+        : '';
+
       // Return summary
       const repoInfo = ghOwner && ghRepo ? `${ghOwner}/${ghRepo}` : '(no GitHub repo)';
       const actionVerb = action === 'archive' ? 'archived' : 'deleted';
       const gitopsInfo = gitopsFiles.length
         ? ` A PR removing services/${name}/ from the platform repo follows; ArgoCD prunes the service once it merges.`
         : '';
-      ctx.output('summary', `Repository ${repoInfo} has been ${actionVerb} and entity ${entityRef} removed from the catalog.${gitopsInfo}`);
+      ctx.output('summary', `Repository ${repoInfo} has been ${actionVerb} and entity ${entityRef} removed from the catalog.${gitopsInfo}${agentInfo && ` ${agentInfo}`}`);
     },
   });
 }

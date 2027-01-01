@@ -46,6 +46,9 @@ function makeCtx(input: Record<string, unknown>) {
   return { ctx, outputs };
 }
 
+const UID = '979a3955-30b5-4d4a-9b54-e0406632e8a3';
+const verbs = () => mockExecFile.mock.calls.map(c => c[1][0]);
+
 function succeedOn(matcher: (args: string[]) => boolean, stdout = '', stderr = '') {
   mockExecFile.mockImplementation((_cmd: string, args: string[], _opts: any, cb: any) => {
     if (matcher(args)) cb(null, { stdout, stderr });
@@ -85,7 +88,6 @@ describe('idp:deploy-agent', () => {
     const { ctx, outputs } = makeCtx({ name: 'my-agent', description: 'test agent' });
     await action.handler(ctx);
 
-    expect(mockWriteSecureTempFile).toHaveBeenCalledTimes(1);
     const [prefix, filename] = mockWriteSecureTempFile.mock.calls[0];
     expect(prefix).toBe('agent');
     expect(filename).toBe('my-agent.yaml');
@@ -94,7 +96,9 @@ describe('idp:deploy-agent', () => {
     expect(applyCall).toBeDefined();
     // Array args, not a single interpolated string — this is what closes the
     // shell-injection risk that used to exist via `name` in the tmpFile path.
-    expect(applyCall![1]).toEqual(['create', '--save-config', '-f', '/tmp/mock-secure-dir/my-agent.yaml']);
+    expect(applyCall![1]).toEqual(
+      ['create', '--save-config', '-f', '/tmp/mock-secure-dir/my-agent.yaml', '-o', 'jsonpath={.metadata.uid}'],
+    );
     expect(typeof applyCall![1]).not.toBe('string');
     expect(outputs.agentUrl).toBeDefined();
   });
@@ -120,25 +124,56 @@ describe('idp:deploy-agent', () => {
 
   const created = () => mockExecFile.mock.calls.some(c => c[1][0] === 'create');
 
-  it('writes the token for exactly the agent\'s tools before creating the agent', async () => {
-    succeedOn(() => true);
-    mockApplyAgentToken.mockImplementation(async () => expect(created()).toBe(false));
+  // KAgent doesn't notice a token that appears after the Agent, only a changed
+  // spec. And the token can only belong to an Agent that exists.
+  it('creates the agent without tools, then its token, then adds the tools', async () => {
+    succeedOn(() => true, UID);
+    mockApplyAgentToken.mockImplementation(async () => expect(verbs()).toEqual(['cluster-info', 'create']));
     const { ctx } = makeCtx({ name: 'my-agent', description: 'test agent', enableScaffolding: true });
     await action.handler(ctx);
+
     expect(mockApplyAgentToken).toHaveBeenCalledWith(
       'my-agent',
       ['catalog_search', 'get_service_metrics', 'scaffold_service', 'list_deployments'],
       'kagent',
+      UID,
     );
-    expect(created()).toBe(true);
+    expect(verbs()).toEqual(['cluster-info', 'create', 'apply']);
+    const [bare, full] = mockWriteSecureTempFile.mock.calls.map(c => c[2]);
+    expect(bare).toContain('tools: []');
+    expect(bare).not.toContain('gateway-token');
+    expect(full).toContain('name: my-agent-gateway-token');
+    expect(full).toContain('- scaffold_service');
   });
 
-  it('creates no agent when its token cannot be issued', async () => {
-    succeedOn(() => true);
+  it('removes the agent again when its token cannot be issued', async () => {
+    succeedOn(() => true, UID);
     mockApplyAgentToken.mockRejectedValue(new Error('AGENT_TOKEN_SIGNING_KEY is not set'));
     const { ctx } = makeCtx({ name: 'my-agent', description: 'test agent' });
     await expect(action.handler(ctx)).rejects.toThrow(/AGENT_TOKEN_SIGNING_KEY/);
-    expect(created()).toBe(false);
+    expect(mockExecFile.mock.calls.at(-1)![1]).toEqual(
+      ['delete', 'agents.kagent.dev', 'my-agent', '-n', 'kagent', '--ignore-not-found', '--wait=false'],
+    );
+  });
+
+  it('removes the agent again when its tools cannot be added', async () => {
+    mockExecFile.mockImplementation((_cmd: string, args: string[], _opts: any, cb: any) =>
+      args[0] === 'apply' ? cb(new Error('denied')) : cb(null, { stdout: UID, stderr: '' }),
+    );
+    const { ctx } = makeCtx({ name: 'my-agent', description: 'test agent' });
+    await expect(action.handler(ctx)).rejects.toThrow('denied');
+    expect(verbs()).toEqual(['cluster-info', 'create', 'apply', 'delete']);
+  });
+
+  // It may be someone else's, created since the name check.
+  it('removes nothing when the agent could not be created', async () => {
+    mockExecFile.mockImplementation((_cmd: string, args: string[], _opts: any, cb: any) =>
+      args[0] === 'create' ? cb(new Error('AlreadyExists')) : cb(null, { stdout: '', stderr: '' }),
+    );
+    const { ctx } = makeCtx({ name: 'my-agent', description: 'test agent' });
+    await expect(action.handler(ctx)).rejects.toThrow('AlreadyExists');
+    expect(verbs()).not.toContain('delete');
+    expect(mockApplyAgentToken).not.toHaveBeenCalled();
   });
 
   it('issues no token to an agent without tools', async () => {
@@ -146,7 +181,7 @@ describe('idp:deploy-agent', () => {
     const { ctx } = makeCtx({ name: 'my-agent', description: 'x', enableCatalogSearch: false, enableMetrics: false });
     await action.handler(ctx);
     expect(mockApplyAgentToken).not.toHaveBeenCalled();
-    expect(created()).toBe(true);
+    expect(verbs()).toEqual(['cluster-info', 'create']);
   });
 
   it('touches neither token nor agent when the name is taken', async () => {
