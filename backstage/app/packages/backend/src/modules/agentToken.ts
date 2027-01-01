@@ -91,7 +91,7 @@ function assertDnsLabel(name: string): void {
   }
 }
 
-type TokenNamespace = 'kagent' | 'services-dev';
+export type TokenNamespace = 'kagent' | 'services-dev';
 
 /** What to do about a token that exists. Backstage may not read or replace it. */
 function tokenExistsError(name: string, namespace: TokenNamespace): Error {
@@ -111,9 +111,28 @@ function tokenExistsError(name: string, namespace: TokenNamespace): Error {
  * Signs a token for the agent (kagent) or app (services-dev) `name` and writes it
  * to a new Secret, `<name>-gateway-token`. An app's token says `app:<name>`, so
  * it can't pass for the agent of that name.
+ *
+ * With `agentUid`, the uid of the Agent `name`, Kubernetes deletes the Secret
+ * together with that Agent. Backstage has no right to delete Secrets.
  */
-export async function applyAgentToken(name: string, tools: string[], namespace: TokenNamespace): Promise<void> {
+export async function applyAgentToken(
+  name: string,
+  tools: string[],
+  namespace: TokenNamespace,
+  agentUid?: string,
+): Promise<void> {
   assertDnsLabel(name);
+  if (agentUid !== undefined && !/^[0-9a-f-]{36}$/.test(agentUid)) {
+    throw new Error(`Invalid agent uid ${JSON.stringify(agentUid)}.`);
+  }
+  const owner = agentUid
+    ? `
+  ownerReferences:
+    - apiVersion: kagent.dev/v1alpha2
+      kind: Agent
+      name: ${name}
+      uid: ${agentUid}`
+    : '';
   const authorization = `Bearer ${signAgentToken(namespace === 'kagent' ? name : `app:${name}`, tools)}`;
   const secretName = `${name}-gateway-token`;
   // Same shape as _put_secret in bootstrap-ai.sh. --destroy uses the label.
@@ -123,7 +142,7 @@ metadata:
   name: ${secretName}
   namespace: ${namespace}
   labels:
-    idp.io/gateway-auth: "true"
+    idp.io/gateway-auth: "true"${owner}
 type: Opaque
 data:
   authorization: ${Buffer.from(authorization).toString('base64')}
@@ -141,22 +160,59 @@ data:
   }
 }
 
-/** Throws if the Secret for the token of agent `name` exists. */
-export async function assertNoAgentToken(name: string): Promise<void> {
+/** Whether the Secret for the token of the agent or app `name` exists. */
+export async function agentTokenExists(name: string, namespace: TokenNamespace): Promise<boolean> {
   assertDnsLabel(name);
   await ensureKubeconfig();
   try {
-    // Backstage may not read Secrets in kagent. A dry run of create
+    // Backstage may not read these Secrets. A dry run of create
     // fails on an existing one just like the real create.
     await execFileAsync(
       'kubectl',
-      ['create', 'secret', 'generic', `${name}-gateway-token`, '-n', 'kagent', '--dry-run=server', '-o', 'name'],
+      ['create', 'secret', 'generic', `${name}-gateway-token`, '-n', namespace, '--dry-run=server', '-o', 'name'],
       { env: kubeEnv, timeout: 30_000 },
     );
+    return false;
   } catch (e: any) {
-    if (/AlreadyExists|already exists/.test(e.message)) throw tokenExistsError(name, 'kagent');
-    throw new Error(`Could not check for Secret kagent/${name}-gateway-token: ${e.message}`);
+    if (/AlreadyExists|already exists/.test(e.message)) return true;
+    throw new Error(`Could not check for Secret ${namespace}/${name}-gateway-token: ${e.message}`);
   }
+}
+
+/** Throws if the Secret for the token of agent `name` exists. */
+export async function assertNoAgentToken(name: string): Promise<void> {
+  if (await agentTokenExists(name, 'kagent')) throw tokenExistsError(name, 'kagent');
+}
+
+/** On an Agent: the owner/repo it was scaffolded into. */
+export const SOURCE_REPO_ANNOTATION = 'idp.io/source-repo';
+
+/**
+ * Deletes the Agent `name` if it was scaffolded into `repo` (owner/repo). Any
+ * other one of that name is somebody else's. Never one of the platform's own.
+ */
+export async function deleteAgentOfRepo(
+  name: string,
+  repo: string | undefined,
+): Promise<'deleted' | 'none' | 'not-ours' | 'platform'> {
+  assertDnsLabel(name);
+  if (name === CONTROLLER || PLATFORM_AGENTS.has(name)) return 'platform';
+  await ensureKubeconfig();
+  const agent = ['agents.kagent.dev', name, '-n', 'kagent', '--ignore-not-found'];
+  let found: string;
+  try {
+    const { stdout } = await execFileAsync('kubectl', ['get', ...agent, '-o', 'json'], { env: kubeEnv, timeout: 30_000 });
+    found = stdout.trim();
+  } catch (e: any) {
+    // No KAgent in this cluster (bootstrap-ai.sh --skip-kagent), so no Agents.
+    if (/doesn't have a resource type/.test(e.message)) return 'none';
+    throw e;
+  }
+  if (!found) return 'none';
+  const source: string | undefined = JSON.parse(found).metadata.annotations?.[SOURCE_REPO_ANNOTATION];
+  if (!repo || source?.toLowerCase() !== repo.toLowerCase()) return 'not-ours';
+  await execFileAsync('kubectl', ['delete', ...agent, '--timeout=20s'], { env: kubeEnv, timeout: 30_000 });
+  return 'deleted';
 }
 
 /**

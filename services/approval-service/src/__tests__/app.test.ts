@@ -11,12 +11,13 @@ jest.mock('../store.js', () => ({
   revokeConsent: jest.fn(),
   checkConsent: jest.fn(),
   listConsentGrants: jest.fn(),
+  resetAgent: jest.fn(),
 }));
 
 import { createApp as createAppWith } from '../app.js';
 import {
   createApproval, getApproval, listApprovals, decideApproval, consumeApproval,
-  grantConsent, revokeConsent, checkConsent, listConsentGrants,
+  grantConsent, revokeConsent, checkConsent, listConsentGrants, resetAgent,
 } from '../store.js';
 
 const mockCreateApproval = createApproval as jest.Mock;
@@ -28,6 +29,7 @@ const mockGrantConsent = grantConsent as jest.Mock;
 const mockRevokeConsent = revokeConsent as jest.Mock;
 const mockCheckConsent = checkConsent as jest.Mock;
 const mockListConsentGrants = listConsentGrants as jest.Mock;
+const mockResetAgent = resetAgent as jest.Mock;
 
 const TOKEN = 'test-decider-token';
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
@@ -239,6 +241,28 @@ describe('POST /consent/revoke', () => {
     const app = createApp();
     const res = await request(app).post('/consent/revoke').set(AUTH).send({ user_ref: 'user:default/jane', agent: 'idp-assistant', scope: 'scaffold_service' });
     expect(res.status).toBe(404);
+  });
+});
+
+describe('POST /agents/reset', () => {
+  it('clears what the agent was allowed', async () => {
+    mockResetAgent.mockResolvedValueOnce({ consents: 2, approvals: 1 });
+    const res = await request(createApp()).post('/agents/reset').set(AUTH).send({ agent: 'my-agent' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ consents: 2, approvals: 1 });
+    expect(mockResetAgent).toHaveBeenCalledWith('my-agent');
+  });
+
+  it.each([{}, { agent: '' }, { agent: ['my-agent'] }])('400s on %j', async body => {
+    const res = await request(createApp()).post('/agents/reset').set(AUTH).send(body);
+    expect(res.status).toBe(400);
+    expect(mockResetAgent).not.toHaveBeenCalled();
+  });
+
+  it('needs the decider token, not the service token', async () => {
+    const res = await request(createApp()).post('/agents/reset').set(SVC).send({ agent: 'my-agent' });
+    expect(res.status).toBe(401);
+    expect(mockResetAgent).not.toHaveBeenCalled();
   });
 });
 

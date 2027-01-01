@@ -82,7 +82,7 @@ spec:
     # longer knows about. Merging the PR drops the generated Application
     # (prune: true) and its workloads.
     - id: remove-gitops
-      name: Open PR removing services/${{ parameters.confirmationText }}/
+      name: Open PR removing the service's GitOps files
       if: ${{ steps.decommission.output.gitopsFiles.length > 0 }}
       action: publish:github:pull-request
       input:

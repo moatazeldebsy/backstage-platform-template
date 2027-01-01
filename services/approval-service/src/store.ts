@@ -168,6 +168,21 @@ export async function revokeConsent(userRef: string, agent: string, scope: strin
   return rows[0] ?? null;
 }
 
+// For an agent name about to be reused: the new agent must not inherit what the
+// old one was allowed. Approvals it has used stay as they are, for the record.
+export async function resetAgent(agent: string): Promise<{ consents: number; approvals: number }> {
+  const consents = await getPool().query(
+    `UPDATE consent_grants SET revoked_at = NOW() WHERE agent = $1 AND revoked_at IS NULL`,
+    [agent],
+  );
+  const approvals = await getPool().query(
+    `UPDATE agent_approvals SET status = 'denied', decided_at = NOW(), decided_by = 'system:agent-reset'
+     WHERE agent = $1 AND (status = 'pending' OR (status = 'approved' AND consumed_at IS NULL))`,
+    [agent],
+  );
+  return { consents: consents.rowCount ?? 0, approvals: approvals.rowCount ?? 0 };
+}
+
 // Active = exists, not revoked, and (no expiry or expiry in the future).
 export async function checkConsent(userRef: string, agent: string, scope: string): Promise<ConsentGrant | null> {
   const { rows } = await getPool().query(
