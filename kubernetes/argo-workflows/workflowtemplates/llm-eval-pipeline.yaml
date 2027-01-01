@@ -131,7 +131,16 @@ spec:
           - name: KAGENT_URL
             value: http://kagent-ui.kagent.svc.cluster.local
           - name: IDP_MCP_URL
-            value: http://idp-mcp-server.services-dev.svc.cluster.local:3001/mcp
+            value: http://ai-gateway.ml-platform.svc.cluster.local:3000/mcp
+          # The whole Authorization header for IDP_MCP_URL ("Bearer ..."). Allows
+          # catalog_search, list_templates and get_template_params (bootstrap-ai.sh).
+          # Without it the gateway answers 401.
+          - name: IDP_MCP_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: llm-eval-gateway-token
+                key: authorization
+                optional: true
           - name: MLFLOW_TRACKING_URI
             value: http://mlflow.ml-platform.svc.cluster.local:5000
           - name: OTEL_EXPORTER_OTLP_ENDPOINT

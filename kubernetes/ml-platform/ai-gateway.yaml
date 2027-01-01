@@ -245,11 +245,29 @@ data:
       # header, and a browser cannot read a response header that is not exposed
       # — so without this the playground can open a session and then lose it.
       policies:
+        # Every caller needs a token signed by the platform: bootstrap-ai.sh gives
+        # each agent one (scripts/agent-token.sh), and publishes the public key in
+        # the ai-gateway-jwks ConfigMap.
+        jwtAuth:
+          mode: strict
+          issuer: idp-platform
+          audiences: [ai-gateway]
+          jwks:
+            file: /jwks/jwks.json
+        # A token lists the tools its agent may see and call. No list, no tools.
+        # kagent-controller reads every tool's name and description for the KAgent
+        # UI, and can't call any.
+        mcpAuthorization:
+          rules:
+            - 'mcp.tool.name in jwt.tools'
+            - 'jwt.sub == "kagent-controller" && mcp.methodName == "tools/list"'
         # The console's login arrives as an Authorization header too, and must not
-        # reach the backend. Callers' own Bearer keys pass through.
+        # reach the backend. Agent tokens don't either: backendAuth on each target
+        # replaces the header. x-agent-id comes from the token, never the caller.
         transformations:
           request:
             set:
+              x-agent-id: jwt.sub
               authorization: 'request.headers["authorization"].lowerAscii().startsWith("basic ") ? null : request.headers["authorization"]'
         cors:
           allowOrigins:
@@ -281,6 +299,9 @@ data:
       # Collapsing to a single CR would have forced one number for all 54 tools —
       # 300s everywhere, so a hung 30s tool would tie up five minutes. Keeping them
       # here preserves the old semantics; the CR's own timeout is only the outer bound.
+      #
+      # Per-target backendAuth: the secret each MCP server requires on /mcp
+      # (services/mcp-common/src/auth.ts), from the mcp-gateway-auth Secret.
       targets:
         - name: idp
           mcp:
@@ -288,6 +309,8 @@ data:
             port: 3001
             path: /mcp
           policies:
+            backendAuth:
+              key: "$MCP_GATEWAY_TOKEN"
             http:
               requestTimeout: 300s
         - name: qa
@@ -296,6 +319,8 @@ data:
             port: 3002
             path: /mcp
           policies:
+            backendAuth:
+              key: "$MCP_GATEWAY_TOKEN"
             http:
               requestTimeout: 300s
         - name: contract
@@ -304,6 +329,8 @@ data:
             port: 3003
             path: /mcp
           policies:
+            backendAuth:
+              key: "$MCP_GATEWAY_TOKEN"
             http:
               requestTimeout: 60s
         - name: github
@@ -312,6 +339,8 @@ data:
             port: 3005
             path: /mcp
           policies:
+            backendAuth:
+              key: "$MCP_GATEWAY_TOKEN"
             http:
               requestTimeout: 30s
         - name: argocd
@@ -320,6 +349,8 @@ data:
             port: 3006
             path: /mcp
           policies:
+            backendAuth:
+              key: "$MCP_GATEWAY_TOKEN"
             http:
               requestTimeout: 90s
         - name: cost
@@ -328,6 +359,8 @@ data:
             port: 3007
             path: /mcp
           policies:
+            backendAuth:
+              key: "$MCP_GATEWAY_TOKEN"
             http:
               requestTimeout: 30s
         # ADP-only (bootstrap-ai.sh --adp). Absent on a base install; failOpen
@@ -338,6 +371,8 @@ data:
             port: 3008
             path: /mcp
           policies:
+            backendAuth:
+              key: "$MCP_GATEWAY_TOKEN"
             http:
               requestTimeout: 30s
         - name: security
@@ -346,6 +381,8 @@ data:
             port: 3010
             path: /mcp
           policies:
+            backendAuth:
+              key: "$MCP_GATEWAY_TOKEN"
             http:
               requestTimeout: 30s
 
@@ -490,15 +527,27 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
-          # No credentials in this pod: model calls carry the caller's own
+          # No model credentials in this pod: model calls carry the caller's own
           # LiteLLM key (ADR-0010). It used to mount the whole litellm-keys
           # Secret, the master key and the real Anthropic key included.
+          #
+          # This secret and the JWKS below are required on purpose: without them
+          # the pod must not start, rather than serve tools unchecked.
+          env:
+            - name: MCP_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-gateway-auth
+                  key: MCP_GATEWAY_TOKEN
           volumeMounts:
             - name: config
               mountPath: /config
               readOnly: true
             - name: console-auth
               mountPath: /secrets/console
+              readOnly: true
+            - name: jwks
+              mountPath: /jwks
               readOnly: true
             # Writable scratch for the request log SQLite file. readOnlyRootFilesystem
             # is true, so without this the gateway cannot create it. emptyDir rather
@@ -521,6 +570,9 @@ spec:
             items:
               - key: htpasswd
                 path: htpasswd
+        - name: jwks
+          configMap:
+            name: ai-gateway-jwks
         - name: data
           emptyDir:
             sizeLimit: 256Mi

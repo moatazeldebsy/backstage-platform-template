@@ -183,7 +183,7 @@ jobs:
             # Sloth sources, their committed output, and the script that
             # regenerates one from the other.
             echo "slo=$(match '^(observability/slo/|scripts/generate-slo-rules\.sh$)')"
-            echo "ai-gateway=$(match '^(kubernetes/ml-platform/ai-gateway\.yaml$|scripts/check-ai-gateway\.sh$|scripts/testdata/)')"
+            echo "ai-gateway=$(match '^(kubernetes/ml-platform/ai-gateway\.yaml$|scripts/(check-ai-gateway|agent-token)\.sh$|scripts/testdata/|services/[a-z]+-mcp-server/src/index\.ts$)')"
           } >> "$GITHUB_OUTPUT"
 
   # backstage/catalog/ matched no filter at all, so a PR touching only

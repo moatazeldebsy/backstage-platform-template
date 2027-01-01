@@ -45,6 +45,13 @@ spec:
       - Recommended action
     tools:
       - type: McpServer
+        # Its token for the AI Gateway, limited to toolNames below (bootstrap-ai.sh).
+        headersFrom:
+          - name: Authorization
+            valueFrom:
+              type: Secret
+              name: cost-agent-gateway-token
+              key: authorization
         mcpServer:
           kind: RemoteMCPServer
           name: ai-gateway

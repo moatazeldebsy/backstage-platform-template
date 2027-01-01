@@ -260,7 +260,7 @@ command -v docker  >/dev/null || die "docker not found"
 # these were checked, so a missing tool surfaced as a confusing failure deep into
 # a long run rather than immediately.
 _missing=()
-for _c in jq curl python3; do
+for _c in jq curl python3 openssl; do
   command -v "$_c" >/dev/null || _missing+=("$_c")
 done
 if [[ "$DEPLOY_MODE" == "aws" ]]; then
@@ -488,6 +488,244 @@ _mirror_langfuse_keys_to_secrets_manager() {
   check "Langfuse keys mirrored to Secrets Manager (idp-mvp/langfuse/project-keys)"
 }
 
+# ── AI Gateway auth ───────────────────────────────────────────────────────────
+# Each agent shows the gateway its own signed token (agent-token.sh), and the
+# gateway shows the MCP servers a shared secret. All of it is created once and
+# kept: a re-run only changes what is missing or stale.
+#
+# Every function returns non-zero on any failure, and a failed lookup is never
+# read as "missing". Call them with `|| die`. Nothing here prints a key or a
+# token, or passes one as an argument.
+# shellcheck source=scripts/agent-token.sh
+source "${REPO_ROOT}/scripts/agent-token.sh"
+
+_GATEWAY_TARGETS="idp qa contract github argocd cost incident security"
+# Set by _ensure_agent_signing_key. The key file is removed on exit.
+_AGENT_KEY_FILE=""
+_AGENT_KID=""
+
+# Prints one value of a Secret, or nothing if it doesn't exist.
+_secret_value() { # namespace secret key
+  local encoded
+  encoded="$(kubectl get secret "$2" -n "$1" --ignore-not-found \
+    -o go-template="{{with .data}}{{with index . \"$3\"}}{{.}}{{end}}{{end}}")" || return 1
+  printf '%s' "$encoded" | base64 -d
+}
+
+# Writes stdin to a Secret. --destroy finds these Secrets by the label.
+_put_secret() { # namespace secret key
+  kubectl create secret generic "$2" -n "$1" --from-file="$3=/dev/stdin" --dry-run=client -o yaml \
+    | kubectl label --local -f - idp.io/gateway-auth=true -o yaml \
+    | kubectl apply -f - >/dev/null
+}
+
+# A pod reads a Secret only when it starts, and kagent-controller doesn't notice
+# a changed token. So a Deployment is marked before its credentials change, and
+# the mark goes once it has restarted: a run that stops in between leaves the
+# restart to the next one. One that doesn't exist yet needs no restart.
+_mark_restart() { # namespace deployment
+  local found
+  found="$(kubectl get deployment "$2" -n "$1" --ignore-not-found -o name)" || return 1
+  [[ -z "$found" ]] || kubectl annotate deployment "$2" -n "$1" idp.io/restart-pending=true --overwrite >/dev/null
+}
+
+_restart_mark() { # namespace deployment; prints the mark, if any
+  kubectl get deployment "$2" -n "$1" --ignore-not-found \
+    -o 'jsonpath={.metadata.annotations.idp\.io/restart-pending}'
+}
+
+_restart_if_marked() { # namespace deployment
+  local mark
+  mark="$(_restart_mark "$1" "$2")" || return 1
+  [[ -n "$mark" ]] || return 0
+  kubectl rollout restart "deployment/$2" -n "$1" >/dev/null || return 1
+  kubectl annotate deployment "$2" -n "$1" idp.io/restart-pending- >/dev/null || return 1
+  info "  Restarted ${2} to pick up its new credentials"
+}
+
+# The key that signs agent tokens, and the public half the gateway checks with.
+_ensure_agent_signing_key() {
+  local jwks current
+  _AGENT_KEY_FILE="$(mktemp "${TMPDIR:-/tmp}/agent-key.XXXXXX")" || return 1
+  _secret_value kagent agent-token-signing-key private.pem > "$_AGENT_KEY_FILE" || return 1
+  if [[ ! -s "$_AGENT_KEY_FILE" ]]; then
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 > "$_AGENT_KEY_FILE" 2>/dev/null || return 1
+    [[ -s "$_AGENT_KEY_FILE" ]] || return 1
+    _put_secret kagent agent-token-signing-key private.pem < "$_AGENT_KEY_FILE" || return 1
+    check "Secret agent-token-signing-key created"
+  fi
+  jwks="$(agent_token_jwks "$_AGENT_KEY_FILE")" || return 1
+  _AGENT_KID="$(printf '%s' "$jwks" | python3 -c 'import json, sys; print(json.load(sys.stdin)["keys"][0]["kid"])')" || return 1
+
+  current="$(kubectl get configmap ai-gateway-jwks -n ml-platform --ignore-not-found \
+    -o 'jsonpath={.data.jwks\.json}')" || return 1
+  [[ "$current" != "$jwks" ]] || return 0
+  # The gateway reloads the file itself, but only once the kubelet has synced it.
+  _mark_restart ml-platform ai-gateway || return 1
+  kubectl create configmap ai-gateway-jwks -n ml-platform --from-literal=jwks.json="$jwks" \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null || return 1
+  check "ConfigMap ai-gateway-jwks ready"
+}
+
+# The secret the gateway sends and the MCP servers require, same in both
+# namespaces. Restarts the servers that run without it.
+_ensure_gateway_secret() {
+  local secret current ns target
+  secret="$(_secret_value ml-platform mcp-gateway-auth MCP_GATEWAY_TOKEN)" || return 1
+  if [[ -z "$secret" ]]; then
+    secret="$(_secret_value services-dev mcp-gateway-auth MCP_GATEWAY_TOKEN)" || return 1
+  fi
+  if [[ -z "$secret" ]]; then
+    secret="$(openssl rand -hex 32)" || return 1
+    [[ -n "$secret" ]] || return 1
+  fi
+  for ns in ml-platform services-dev; do
+    current="$(_secret_value "$ns" mcp-gateway-auth MCP_GATEWAY_TOKEN)" || return 1
+    [[ "$current" != "$secret" ]] || continue
+    if [[ "$ns" == "ml-platform" ]]; then
+      _mark_restart "$ns" ai-gateway || return 1
+    else
+      for target in $_GATEWAY_TARGETS; do
+        _mark_restart "$ns" "${target}-mcp-server" || return 1
+      done
+    fi
+    printf '%s' "$secret" | _put_secret "$ns" mcp-gateway-auth MCP_GATEWAY_TOKEN || return 1
+    check "Secret mcp-gateway-auth ready in ${ns}"
+  done
+  for target in $_GATEWAY_TARGETS; do
+    _restart_if_marked services-dev "${target}-mcp-server" || return 1
+  done
+}
+
+# Secret <name>-gateway-token, reissued only when stale (agent_token_stale).
+_ensure_agent_token() { # namespace name tools-json
+  local current token
+  current="$(_secret_value "$1" "${2}-gateway-token" authorization)" || return 1
+  if [[ "$current" == "Bearer "* ]] && ! agent_token_stale "${current#Bearer }" "$3" "$_AGENT_KID"; then
+    return 0
+  fi
+  token="$(agent_token_sign "$_AGENT_KEY_FILE" "$2" "$3")" || return 1
+  [[ -n "$token" ]] || return 1
+  # The eval pipeline isn't an agent: each run reads its Secret afresh.
+  [[ "$2" == "llm-eval" ]] || _mark_restart kagent kagent-controller || return 1
+  printf 'Bearer %s' "$token" | _put_secret "$1" "${2}-gateway-token" authorization || return 1
+  info "  Issued a gateway token for ${2}"
+}
+
+# Reads an Agent, or a list of them, as JSON. Prints one line for each that uses
+# the ai-gateway RemoteMCPServer: namespace, name, its toolNames as JSON, and the
+# JSON patch that makes it send its token (empty if it already does).
+_gateway_agents() {
+  python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+for agent in doc["items"] if "items" in doc else [doc]:
+    meta = agent["metadata"]
+    if meta.get("deletionTimestamp"):
+        continue
+    want = {"name": "Authorization", "valueFrom": {
+        "type": "Secret", "name": meta["name"] + "-gateway-token", "key": "authorization"}}
+    names, patch, uses = set(), [], False
+    for i, tool in enumerate((agent["spec"].get("declarative") or {}).get("tools") or []):
+        server = tool.get("mcpServer") or {}
+        if (tool.get("type") != "McpServer" or server.get("name") != "ai-gateway"
+                or server.get("kind") != "RemoteMCPServer"):
+            continue
+        uses = True
+        names.update(server.get("toolNames") or [])
+        path = "/spec/declarative/tools/%d" % i
+        headers = tool.get("headersFrom") or []
+        found = [j for j, h in enumerate(headers) if h["name"].lower() == "authorization"]
+        if not headers:
+            op = {"op": "add", "path": path + "/headersFrom", "value": [want]}
+        elif not found:
+            op = {"op": "add", "path": path + "/headersFrom/-", "value": want}
+        elif headers[found[0]] != want:
+            op = {"op": "replace", "path": path + "/headersFrom/%d" % found[0], "value": want}
+        else:
+            continue
+        # Fails if the list changed since it was read.
+        patch += [{"op": "test", "path": path + "/mcpServer/name", "value": "ai-gateway"}, op]
+    if uses:
+        print(meta["namespace"], meta["name"], json.dumps(sorted(names)),
+              json.dumps(patch) if patch else "", sep="\t")
+'
+}
+
+# Issues the tokens of the agents in these manifests, before they are applied.
+_ensure_manifest_tokens() { # manifest...
+  local file json line ns name tools patch
+  for file in "$@"; do
+    # --local reads the file without asking the cluster. The label is discarded.
+    json="$(kubectl label --local -f "$file" idp.io/parsed=true -o json)" || return 1
+    line="$(printf '%s' "$json" | _gateway_agents)" || return 1
+    [[ -n "$line" ]] || continue
+    IFS=$'\t' read -r ns name tools patch <<< "$line"
+    _ensure_agent_token "$ns" "$name" "$tools" || return 1
+  done
+}
+
+# The same for every Agent in the cluster, such as scaffolded ones, and makes
+# those that don't send their token yet do so.
+_ensure_cluster_agent_tokens() {
+  local json agents ns name tools patch
+  json="$(kubectl get agents.kagent.dev -A -o json)" || return 1
+  agents="$(printf '%s' "$json" | _gateway_agents)" || return 1
+  while IFS=$'\t' read -r ns name tools patch; do
+    [[ -n "$ns" ]] || continue
+    case "$name" in
+      kagent-controller|llm-eval)
+        warn "Agent ${ns}/${name} has a reserved name, so it gets no gateway token. Rename it."
+        continue ;;
+    esac
+    _ensure_agent_token "$ns" "$name" "$tools" || return 1
+    [[ -n "$patch" ]] || continue
+    kubectl patch agents.kagent.dev "$name" -n "$ns" --type=json -p "$patch" >/dev/null || return 1
+    info "  Agent ${ns}/${name} now sends its gateway token"
+  done <<< "$agents"
+}
+
+# Backstage signs tokens for the agents it scaffolds. Same delivery as
+# APPROVAL_SERVICE_DECIDER_TOKEN below: local/backstage/.env, or a Secret on AWS.
+_sync_backstage_signing_key() {
+  local key current env_file compose
+  key="$(base64 < "$_AGENT_KEY_FILE" | tr -d '\n')" || return 1
+  [[ -n "$key" ]] || return 1
+
+  if [[ "$DEPLOY_MODE" == "aws" ]]; then
+    current="$(_secret_value backstage backstage-agent-token AGENT_TOKEN_SIGNING_KEY)" || return 1
+    if [[ "$current" != "$key" ]]; then
+      _mark_restart backstage backstage || return 1
+      printf '%s' "$key" | _put_secret backstage backstage-agent-token AGENT_TOKEN_SIGNING_KEY || return 1
+      check "Secret backstage-agent-token ready"
+    fi
+    _restart_if_marked backstage backstage
+    return
+  fi
+
+  env_file="${REPO_ROOT}/local/backstage/.env"
+  touch "$env_file" || return 1
+  current="$(sed -n 's/^AGENT_TOKEN_SIGNING_KEY=//p' "$env_file")" || return 1
+  [[ "$current" != "$key" ]] || return 0
+  sed -i.bak '/^AGENT_TOKEN_SIGNING_KEY=/d' "$env_file" || return 1
+  rm -f "${env_file}.bak"
+  [[ -z "$(tail -c 1 "$env_file")" ]] || echo >> "$env_file"
+  echo "AGENT_TOKEN_SIGNING_KEY=${key}" >> "$env_file" || return 1
+  check "AGENT_TOKEN_SIGNING_KEY written to local/backstage/.env"
+  # Compose reads .env only when it creates the container.
+  if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "backstage-backstage-1"; then
+    compose="docker compose -f ${REPO_ROOT}/local/backstage/docker-compose.yml"
+    [[ "${_provider:-kind}" == "rancher-desktop" ]] && \
+      compose="${compose} -f ${REPO_ROOT}/local/backstage/docker-compose.rancher.yml"
+    if $compose up -d --no-build backstage >/dev/null 2>&1; then
+      check "Backstage restarted with AGENT_TOKEN_SIGNING_KEY"
+    else
+      warn "  Could not recreate Backstage automatically. Run:"
+      warn "    ${compose} up -d --no-build backstage"
+    fi
+  fi
+}
+
 # ── Keys-only mode ────────────────────────────────────────────────────────────
 # Deliberately before the destroy block and everything else: this mode must not
 # deploy, build or tear down anything.
@@ -592,6 +830,14 @@ if $DESTROY; then
   kubectl delete -f "${REPO_ROOT}/local/ml-platform/ai-gateway-ingress.yaml" 2>/dev/null || true
   kubectl delete -f "${REPO_ROOT}/kubernetes/ml-platform/ai-gateway.yaml" 2>/dev/null || true
   kubectl delete secret ai-gateway-console -n ml-platform 2>/dev/null || true
+  # Gateway auth: the signing key, every agent token, and the secret the MCP
+  # servers require, in every namespace.
+  kubectl delete secret -A -l idp.io/gateway-auth=true 2>/dev/null || true
+  kubectl delete configmap ai-gateway-jwks -n ml-platform 2>/dev/null || true
+  if [[ "$DEPLOY_MODE" == "local" && -f "${REPO_ROOT}/local/backstage/.env" ]]; then
+    sed -i.bak '/^AGENT_TOKEN_SIGNING_KEY=/d' "${REPO_ROOT}/local/backstage/.env" \
+      && rm -f "${REPO_ROOT}/local/backstage/.env.bak"
+  fi
   if [[ "$DEPLOY_MODE" == "aws" ]]; then
     kubectl delete -f "${REPO_ROOT}/aws/ml-platform/mlflow.yaml" 2>/dev/null || true
   fi
@@ -1095,6 +1341,9 @@ fi
 # This supersedes the EXIT trap installed by timer_enable_summary above, so it
 # has to re-invoke timer_summary itself.
 _kill_background_jobs() {
+  if [[ -n "$_AGENT_KEY_FILE" ]]; then
+    rm -f "$_AGENT_KEY_FILE"
+  fi
   if [[ -n "${_MCP_BUILD_PID:-}" ]]; then
     pkill -P "$_MCP_BUILD_PID" 2>/dev/null || true
     kill "$_MCP_BUILD_PID" 2>/dev/null || true
@@ -1770,6 +2019,21 @@ else
 fi
 timer_end "3a-ter. LiteLLM"
 
+# ── 3a-quater. AI Gateway auth ────────────────────────────────────────────────
+# Before the gateway, which doesn't start without the secret and the JWKS. Not
+# tied to --skip-gateway, --skip-mcp or --skip-kagent: the MCP servers refuse
+# /mcp without the secret, whichever parts this run installs.
+timer_start "3a-quater. AI Gateway auth"
+info "Preparing the AI Gateway's keys and secrets..."
+_ensure_agent_signing_key || die "Could not prepare the agent token signing key. See the error above, then re-run."
+_ensure_gateway_secret || die "Could not prepare the AI Gateway's MCP secret. See the error above, then re-run."
+# Read by llm-eval-pipeline.
+_ensure_agent_token ml-platform llm-eval '["catalog_search", "get_template_params", "list_templates"]' \
+  || die "Could not issue the LLM eval's gateway token. See the error above, then re-run."
+_sync_backstage_signing_key || die "Could not pass the agent token signing key to Backstage. See the error above, then re-run."
+check "AI Gateway auth ready"
+timer_end "3a-quater. AI Gateway auth"
+
 # ── 3a-bis. AI Gateway (agentgateway, standalone) ─────────────────────────────
 # ON BY DEFAULT (--skip-gateway opts out). One multiplexed MCP endpoint in front
 # of the eight servers, with tool names left unprefixed so no agent allowlist has
@@ -1793,6 +2057,7 @@ if [[ "$GATEWAY" == "true" ]]; then
     check "Secret ai-gateway-console ready"
   fi
   kubectl apply -f "${REPO_ROOT}/kubernetes/ml-platform/ai-gateway.yaml"
+  _restart_if_marked ml-platform ai-gateway || die "Could not restart the AI Gateway with its new credentials."
   # Console ingress, local only. No AWS counterpart on purpose: the console can
   # change the gateway's config, so on EKS it stays in-cluster.
   if [[ "$DEPLOY_MODE" == "local" ]]; then
@@ -1824,6 +2089,8 @@ else
   warn "  RemoteMCPServer for tools AND route their model calls through it"
   warn "  (modelconfig*.yaml anthropic.baseUrl), so they will have neither"
   warn "  tools nor a working model until it is deployed."
+  # One left from an earlier run still has to follow a changed key.
+  _restart_if_marked ml-platform ai-gateway || die "Could not restart the AI Gateway with its new credentials."
 fi
 timer_end "3a-bis. AI Gateway"
 
@@ -2048,6 +2315,7 @@ timer_start "4. KAgent install + patches"
 
 if [[ "$SKIP_KAGENT" == "true" ]]; then
   info "Skipping KAgent (--skip-kagent)."
+  warn "  Agents already in the cluster don't get new gateway tokens. If their tools fail with 401, re-run without --skip-kagent."
 else
   # Pinned to the verified latest release (0.10.0).
   # 0.9.4 shipped a broken `kagent-adk` console script in the app image
@@ -2323,6 +2591,21 @@ EOF
   # an Agent that references a name nothing can serve.
   [[ "$LITELLM" == "true" ]] && _kagent_manifests+=(modelconfig-bedrock.yaml)
 
+  # --adp applies these three further down, whatever --agents says.
+  _agents_kept="$_agents_selected"
+  if $ADP; then
+    _agents_kept="${_agents_kept:+${_agents_kept},}incident,security,onboarding"
+  fi
+  # Tokens first: the agents and the toolserver below name these Secrets.
+  _token_manifests=()
+  for _a in ${_agents_kept//,/ }; do
+    _token_manifests+=("${REPO_ROOT}/kubernetes/kagent/${_a}-agent.yaml")
+  done
+  _ensure_agent_token kagent kagent-controller '[]' \
+    || die "Could not issue kagent-controller's gateway token. See the error above, then re-run."
+  _ensure_manifest_tokens ${_token_manifests[@]+"${_token_manifests[@]}"} \
+    || die "Could not issue the agents' gateway tokens. See the error above, then re-run."
+
   _kagent_apply_args=()
   for _m in "${_kagent_manifests[@]}"; do
     _kagent_apply_args+=(-f "${REPO_ROOT}/kubernetes/kagent/${_m}")
@@ -2351,8 +2634,8 @@ EOF
   # guessing it. Deleting the Agent CR is enough -- the kagent controller owns
   # the Deployment and garbage-collects it.
   for _a in ${AGENTS_ALL//,/ }; do
-    case ",${_agents_selected}," in
-      *",$_a,"*) continue ;;   # still selected, keep it
+    case ",${_agents_kept}," in
+      *",$_a,"*) continue ;;   # still wanted, keep it
     esac
     _mf="${REPO_ROOT}/kubernetes/kagent/${_a}-agent.yaml"
     [[ -f "$_mf" ]] || continue
@@ -2362,6 +2645,8 @@ EOF
       info "  Pruning deselected agent: $_cr"
       kubectl delete agents.kagent.dev -n kagent "$_cr" --wait=false >/dev/null 2>&1 || true
     fi
+    kubectl delete secret "${_cr}-gateway-token" -n kagent --ignore-not-found >/dev/null \
+      || warn "Could not delete ${_cr}'s gateway token (Secret kagent/${_cr}-gateway-token)."
   done
 
   if $ADP; then
@@ -2378,6 +2663,10 @@ EOF
       fi
     done
   fi
+
+  # Agents this script doesn't apply, such as those scaffolded from Backstage.
+  _ensure_cluster_agent_tokens \
+    || die "Could not give every agent in the cluster its gateway token. See the error above, then re-run."
 
   # kubernetes/monitoring/ is shared between local and AWS (see CLAUDE.md's
   # repo-layout table) — this used to be nested inside the AWS-only branch
@@ -2501,6 +2790,8 @@ EOF
   # Skipped entirely when 4b found nothing to patch AND every Agent already
   # reports Ready=True — i.e. a converged re-run, where bouncing the controller
   # only costs a rollout and drops the UI for a moment.
+  _ctrl_mark="$(_restart_mark kagent kagent-controller)" || die "Could not read deployment kagent/kagent-controller."
+  [[ -z "$_ctrl_mark" ]] || _ctrl_restart_needed=true   # a gateway token changed
   if [[ "$_ctrl_restart_needed" != "true" ]]; then
     _agents_total=$(kubectl get agents -n kagent --no-headers 2>/dev/null | wc -l | tr -d ' ')
     _agents_ready=$(kubectl get agents -n kagent \
@@ -2514,7 +2805,12 @@ EOF
 
   if [[ "$_ctrl_restart_needed" == "true" ]]; then
     info "Restarting kagent-controller (pgvector config + agent reconcile)..."
-    kubectl rollout restart deployment/kagent-controller -n kagent 2>/dev/null || true
+    if [[ -n "$_ctrl_mark" ]]; then
+      _restart_if_marked kagent kagent-controller \
+        || die "Could not restart kagent-controller, so agents still use their old gateway tokens. Re-run to retry."
+    else
+      kubectl rollout restart deployment/kagent-controller -n kagent 2>/dev/null || true
+    fi
     kubectl rollout status  deployment/kagent-controller -n kagent --timeout=5m 2>/dev/null || \
       warn "kagent-controller restart slow — agents will self-heal once it's ready."
     check "kagent-controller restarted → all agents reconciled to Ready"

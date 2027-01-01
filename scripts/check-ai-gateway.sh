@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # check-ai-gateway.sh — run the AI Gateway's real config in Docker against a fake
-# upstream, and check how it treats model calls, MCP calls and its own console.
+# upstream, and check how it treats model calls, MCP calls, agent tokens and its
+# own console.
 #
 # A wrong setting here doesn't fail kubeconform: the ConfigMap is valid YAML and
 # the gateway starts. agentgateway 1.9.0, for example, needs /v1 in every LiteLLM
@@ -15,6 +16,9 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="${1:-${REPO_ROOT}/kubernetes/ml-platform/ai-gateway.yaml}"
 
+# shellcheck source=agent-token.sh
+source "${REPO_ROOT}/scripts/agent-token.sh"
+
 NAME="ai-gateway-check-$$"
 WORK="$(mktemp -d)"
 cleanup() {
@@ -26,7 +30,7 @@ trap cleanup EXIT
 
 # The gateway container runs as 65532, like the Deployment.
 chmod 755 "$WORK"
-mkdir -p "$WORK/config" "$WORK/console"
+mkdir -p "$WORK/config" "$WORK/console" "$WORK/jwks"
 python3 - "$MANIFEST" > "$WORK/config/config.yaml" <<'PY'
 import sys, textwrap
 text = open(sys.argv[1]).read()
@@ -37,6 +41,12 @@ IMAGE="$(sed -n 's/^ *image: *\(.*agentgateway:.*\)$/\1/p' "$MANIFEST")"
 # Same command as bootstrap-ai.sh, so this also checks the hash format.
 printf 'admin:%s\n' "$(printf '%s' check-password | openssl passwd -apr1 -stdin)" > "$WORK/console/htpasswd"
 cp "${REPO_ROOT}/scripts/testdata/fake-ai-upstream.mjs" "$WORK/"
+
+KEY="$WORK/private.pem"
+openssl genrsa -out "$KEY" 2048 2>/dev/null
+openssl genrsa -out "$WORK/other.pem" 2048 2>/dev/null
+agent_token_jwks "$KEY" > "$WORK/jwks/jwks.json" || { echo "error: could not make a JWKS" >&2; exit 1; }
+GATEWAY_SECRET="$(openssl rand -hex 32)"
 
 docker network create "$NAME" >/dev/null
 
@@ -51,7 +61,8 @@ docker run -d --name "${NAME}-up" --network "$NAME" "${ALIASES[@]}" -e PORTS=300
 
 docker run -d --name "${NAME}-gw" --network "$NAME" --user 65532:65532 --read-only \
   --tmpfs /data:mode=1777 --tmpfs /gateway-store:mode=1777 \
-  -v "$WORK/config:/config:ro" -v "$WORK/console:/secrets/console:ro" \
+  -v "$WORK/config:/config:ro" -v "$WORK/console:/secrets/console:ro" -v "$WORK/jwks:/jwks:ro" \
+  -e MCP_GATEWAY_TOKEN="$GATEWAY_SECRET" \
   -p 127.0.0.1::3000 -p 127.0.0.1::15001 \
   "$IMAGE" -f /config/config.yaml >/dev/null
 
@@ -132,18 +143,91 @@ lacks playground-drops-lowercase-login "$(model_auth "$CONSOLE" -H 'x-api-key: s
   -H "authorization: basic $(printf 'admin:check-password' | base64)")" 'basic '
 
 # ── MCP ───────────────────────────────────────────────────────────────────────
-mcp() { # body [curl args...]
-  local body="$1"; shift
-  curl -s -m 10 "$AGENT/mcp" -H 'content-type: application/json' \
+# A token with some claims replaced (null drops one), signed with the given key
+# but still naming the gateway's.
+token_with() { # private.pem claims-json
+  local unsigned
+  unsigned="$(python3 -c '
+import base64, json, sys
+header, claims, _ = sys.argv[1].split(".")
+claims = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))
+claims.update(json.loads(sys.argv[2]))
+claims = json.dumps({k: v for k, v in claims.items() if v is not None}).encode()
+print(header + "." + base64.urlsafe_b64encode(claims).decode().rstrip("="))
+' "$(agent_token_sign "$KEY" reader-agent '["allowed_tool"]')" "$2")"
+  printf '%s.%s' "$unsigned" "$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign "$1" | _agent_token_b64url)"
+}
+READER="$(agent_token_sign "$KEY" reader-agent '["allowed_tool"]')"
+OTHER="$(agent_token_sign "$KEY" other-agent '["forbidden_tool"]')"
+CONTROLLER="$(agent_token_sign "$KEY" kagent-controller '[]')"
+NO_TOOLS="$(token_with "$KEY" '{"tools":null}')"
+
+INITIALIZE='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}'
+LIST='{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+mcp() { # base-url body [curl args...]
+  local base="$1" body="$2"; shift 2
+  curl -s -m 10 "$base/mcp" -H 'content-type: application/json' \
     -H 'accept: application/json, text/event-stream' -d "$body" "$@" || true
 }
-mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
-  -D "$WORK/headers" -o /dev/null
-SESSION="$(tr -d '\r' < "$WORK/headers" | awk 'tolower($1)=="mcp-session-id:"{print $2}')"
-contains mcp-tools "$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -H "mcp-session-id: $SESSION")" '"allowed_tool"'
-mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"allowed_tool","arguments":{}}}' \
-  -H "mcp-session-id: $SESSION" -u admin:check-password -o /dev/null
-lacks mcp-drops-console-login "$(upstream_requests | grep '"tool":"allowed_tool"' | tail -1)" 'Basic '
+mcp_status() { mcp "$1" "$INITIALIZE" -o /dev/null -w '%{http_code}' "${@:2}"; } # base-url [curl args...]
+mcp_session() { # base-url token
+  mcp "$1" "$INITIALIZE" -H "authorization: Bearer $2" -D - -o /dev/null \
+    | tr -d '\r' | awk 'tolower($1)=="mcp-session-id:"{print $2}'
+}
+mcp_as() { # base-url token body [curl args...]
+  local base="$1" token="$2" body="$3"; shift 3
+  mcp "$base" "$body" -H "authorization: Bearer $token" -H "mcp-session-id: $(mcp_session "$base" "$token")" "$@"
+}
+call() { printf '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"%s","arguments":{}}}' "$1"; } # tool
+
+want mcp-no-token "$(mcp_status "$AGENT")" 401
+want mcp-wrong-key "$(mcp_status "$AGENT" -H "authorization: Bearer $(token_with "$WORK/other.pem" '{}')")" 401
+want mcp-expired "$(mcp_status "$AGENT" -H "authorization: Bearer $(token_with "$KEY" '{"exp":1700000000}')")" 401
+want mcp-wrong-audience "$(mcp_status "$AGENT" -H "authorization: Bearer $(token_with "$KEY" '{"aud":"other"}')")" 401
+want mcp-wrong-issuer "$(mcp_status "$AGENT" -H "authorization: Bearer $(token_with "$KEY" '{"iss":"other"}')")" 401
+# The gateway's own secret is for the MCP servers, not for callers.
+want mcp-gateway-secret-is-no-token "$(mcp_status "$AGENT" -H "authorization: Bearer $GATEWAY_SECRET")" 401
+
+list="$(mcp_as "$AGENT" "$READER" "$LIST")"
+contains mcp-lists-own-tool "$list" '"allowed_tool"'
+lacks mcp-hides-other-tool "$list" forbidden_tool
+contains mcp-runs-own-tool "$(mcp_as "$AGENT" "$READER" "$(call allowed_tool)" -H 'x-agent-id: admin')" 'ran allowed_tool'
+# What the MCP server saw of that call.
+upstream="$(upstream_requests | grep '"tool":"allowed_tool"' | tail -1)"
+contains mcp-agent-id-from-token "$upstream" '"x-agent-id":"reader-agent"'
+contains mcp-sends-gateway-secret "$upstream" "\"authorization\":\"Bearer $GATEWAY_SECRET\""
+
+contains mcp-refuses-other-tool "$(mcp_as "$AGENT" "$READER" "$(call forbidden_tool)")" '"error"'
+# In a session opened by an agent that may use the tool.
+lacks mcp-refuses-tool-in-other-session "$(mcp "$AGENT" "$(call forbidden_tool)" -H "authorization: Bearer $READER" \
+  -H "mcp-session-id: $(mcp_session "$AGENT" "$OTHER")")" 'ran '
+contains mcp-no-tools-claim-runs-nothing "$(mcp_as "$AGENT" "$NO_TOOLS" "$(call forbidden_tool)")" '"error"'
+contains mcp-no-tools-claim-lists-nothing "$(mcp_as "$AGENT" "$NO_TOOLS" "$LIST")" '"tools":[]'
+list="$(mcp_as "$AGENT" "$CONTROLLER" "$LIST")"
+contains mcp-controller-lists-all "$list" '"allowed_tool"'
+contains mcp-controller-lists-all "$list" '"forbidden_tool"'
+contains mcp-controller-runs-nothing "$(mcp_as "$AGENT" "$CONTROLLER" "$(call forbidden_tool)")" '"error"'
+want mcp-refused-calls-stay-here "$(upstream_requests | grep -c '"tool":"forbidden_tool"' || true)" 0
+
+# The console's Tool Playground calls /mcp on the console's port, with the login
+# or with a token pasted into it.
+want playground-mcp-login-is-no-token "$(mcp_status "$CONSOLE" -u admin:check-password)" 401
+list="$(mcp_as "$CONSOLE" "$READER" "$LIST")"
+contains playground-mcp-token "$list" '"allowed_tool"'
+lacks playground-mcp-hides-other-tool "$list" forbidden_tool
+want mcp-cors-preflight "$(code -X OPTIONS "$AGENT/mcp" -H 'origin: http://ai-gateway.idp.local' \
+  -H 'access-control-request-method: POST' -H 'access-control-request-headers: authorization')" 200
+
+# Every MCP request upstream carries the gateway's secret, so never an agent's
+# token or the console's login. Model calls never carry it.
+want mcp-only-gateway-secret-upstream "$(upstream_requests | grep '"path":"/mcp"' | grep -vcF "\"authorization\":\"Bearer $GATEWAY_SECRET\"" || true)" 0
+lacks model-calls-lack-gateway-secret "$(upstream_requests | grep '"path":"/v1/messages"')" "$GATEWAY_SECRET"
+
+# The secret only helps if each server asks for it.
+for server in idp qa contract github argocd cost incident security; do
+  mounts="$(grep -E "^ *app\.[a-z]+\('/mcp'" "${REPO_ROOT}/services/${server}-mcp-server/src/index.ts" || true)"
+  want "requires-gateway-secret $server" "${mounts%%, express.json()*}" "app.post('/mcp', requireGateway"
+done
 
 # ── Console ───────────────────────────────────────────────────────────────────
 # Its API can change the gateway's config (storage.mode: hybrid), so agents must
