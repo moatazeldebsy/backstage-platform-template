@@ -102,7 +102,8 @@ describe('signAgentToken', () => {
       fs.writeFileSync(key, PEM, { mode: 0o600 });
       const tools = ['catalog_search', 'get_service_metrics'];
       const bash = (script: string, ...args: string[]) =>
-        execFileSync('bash', ['-c', `source "$1" && shift && ${script}`, 'bash', path.join(REPO, 'scripts/agent-token.sh'), ...args], {
+        execFileSync('bash', ['-c', `source "$1" && shift && ${script}`, 'bash', './scripts/agent-token.sh', ...args], {
+          cwd: REPO,
           encoding: 'utf8',
         }).trim();
 

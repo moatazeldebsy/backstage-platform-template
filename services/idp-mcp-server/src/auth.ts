@@ -14,7 +14,8 @@ export function requireGateway(req: Request, res: Response, next: NextFunction):
     res.status(503).json({ error: 'MCP_GATEWAY_TOKEN is not configured' });
     return;
   }
-  const token = /^bearer +(.+)$/i.exec(req.get('authorization') ?? '')?.[1];
+  const header = req.get('authorization') ?? '';
+  const token = header.slice(0, 7).toLowerCase() === 'bearer ' ? header.slice(7) : '';
   if (!token || !timingSafeEqual(digest(token), digest(secret))) {
     res.status(401).json({ error: 'Unauthorized: call this server through the AI Gateway' });
     return;
