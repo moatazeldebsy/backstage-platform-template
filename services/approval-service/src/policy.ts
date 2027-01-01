@@ -3,8 +3,8 @@ import fs from 'fs';
 export interface PolicyRule {
   // Tool/action name this rule matches, e.g. "sync_app", "rollback_app", "approve_pr".
   action: string;
-  // Simple glob-ish match against the target string (e.g. an ArgoCD app name, a
-  // "repo#pr_number", or a namespace) — "*" matches anything, "prod-*" matches a prefix.
+  // Glob match against the target string (e.g. an ArgoCD app name, "app@revision",
+  // or "repo#pr@sha") — each "*" matches any run of characters.
   targetPattern: string;
   requiresApproval: boolean;
   reason: string;
@@ -20,13 +20,25 @@ const DEFAULT_POLICY: PolicyRule[] = [
   ...['slo-definition', 'enable-datadog-apm', 'enable-langfuse-tracing', 'enable-security-scanning', 'deploy-to-kind'].map(t => (
     { action: 'scaffold_service', targetPattern: `default/${t}`, requiresApproval: false, reason: 'Opens a pull request on an existing repo or deploys to local Kind only — the PR review is the gate.' }
   )),
+  { action: 'scaffold_test_suite', targetPattern: '*', requiresApproval: true, reason: 'Creates a GitHub repo and can create secrets — require human approval.' },
   { action: 'scaffold_service', targetPattern: '*', requiresApproval: true, reason: 'Creates repos, cloud resources, IAM, namespaces or secrets — require human approval.' },
 ];
 
 function targetMatches(pattern: string, target: string): boolean {
-  if (pattern === '*') return true;
-  if (pattern.endsWith('*')) return target.startsWith(pattern.slice(0, -1));
-  return pattern === target;
+  const parts = pattern.split('*');
+  if (parts.length === 1) return pattern === target;
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  if (target.length < first.length + last.length || !target.startsWith(first) || !target.endsWith(last)) return false;
+  // Middle parts must appear in order between the fixed prefix and suffix.
+  let pos = first.length;
+  const end = target.length - last.length;
+  for (const part of parts.slice(1, -1)) {
+    const at = target.indexOf(part, pos);
+    if (at === -1 || at + part.length > end) return false;
+    pos = at + part.length;
+  }
+  return true;
 }
 
 let cachedPolicy: PolicyRule[] | null = null;

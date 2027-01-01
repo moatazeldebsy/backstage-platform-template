@@ -6,7 +6,7 @@ import { instrumentTools } from './telemetry.js';
 
 // approve_pr / request_changes default to dry_run: true. approve_pr is also
 // behind the HiTL approval gate (docs/agent-approvals.md) — a non-dry-run call
-// needs an approval_id approved for this exact repo#pr. request_changes is not
+// needs an approval_id approved for this exact repo#pr@head_sha. request_changes is not
 // gated: it posts a review comment and merges nothing.
 
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN ?? '';
@@ -115,6 +115,12 @@ async function requireConsent(userRef: string, agentId: string, action: string, 
   }
 }
 
+// repo goes into the GitHub API path, so anything but a plain owner/name (extra
+// segments, "..", "?") would point our token at a different endpoint.
+const repoSchema = z.string()
+  .regex(/^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/, 'must be owner/name')
+  .describe('Full repo name e.g. org/my-service');
+
 export async function ghFetch(path: string, init: RequestInit = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), HTTP_TIMEOUT_MS);
@@ -148,7 +154,7 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
     'get_pr_diff',
     'Get the list of changed files and a summary for a GitHub pull request',
     {
-      repo: z.string().describe('Full repo name e.g. org/my-service'),
+      repo: repoSchema,
       pr_number: z.number().int().describe('Pull request number'),
     },
     async ({ repo, pr_number }) => {
@@ -179,7 +185,7 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
     'add_pr_comment',
     'Post a comment on a GitHub pull request (used by QA agent to report missing test coverage)',
     {
-      repo: z.string().describe('Full repo name e.g. org/my-service'),
+      repo: repoSchema,
       pr_number: z.number().int().describe('Pull request number'),
       body: z.string().describe('Markdown comment body'),
     },
@@ -209,7 +215,7 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
     'get_ci_status',
     'Get the CI check-run results for the latest commit on a pull request',
     {
-      repo: z.string().describe('Full repo name e.g. org/my-service'),
+      repo: repoSchema,
       pr_number: z.number().int().describe('Pull request number'),
     },
     async ({ repo, pr_number }) => {
@@ -247,18 +253,19 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
 
   server.tool(
     'approve_pr',
-    'Approve a GitHub pull request review. Defaults to dry_run: true; a non-dry-run call requires an approval_id approved for this exact repo#pr (see docs/agent-approvals.md).',
+    'Approve a GitHub pull request review. Defaults to dry_run: true; a non-dry-run call requires head_sha and an approval_id approved for this exact repo#pr@head_sha (see docs/agent-approvals.md).',
     {
-      repo: z.string().describe('Full repo name e.g. org/my-service'),
+      repo: repoSchema,
       pr_number: z.number().int().describe('Pull request number'),
       body: z.string().optional().describe('Optional markdown review summary'),
       dry_run: z.boolean().optional().describe('If true (default), preview only — no review is posted'),
-      approval_id: z.string().optional().describe('Required for a real (non-dry-run) approval — obtain via request_approval on idp-mcp-server'),
+      head_sha: z.string().regex(/^[0-9a-f]{40}$/, 'must be a full 40-character commit SHA').optional().describe('The reviewed head commit (sha from get_ci_status). Required for a real approval.'),
+      approval_id: z.string().optional().describe('Required for a real (non-dry-run) approval — obtain via request_approval on idp-mcp-server, target "<repo>#<pr_number>@<head_sha>"'),
     },
-    async ({ repo, pr_number, body, dry_run = true, approval_id }) => {
+    async ({ repo, pr_number, body, dry_run = true, head_sha, approval_id }) => {
       const end = toolDuration.startTimer({ server: SERVER_NAME, tool: 'approve_pr' });
       let outcome = 'success';
-      auditLog({ action: 'approve_pr_requested', agent: agentId, user_ref: userRef || undefined, repo, pr_number, dry_run, approval_id });
+      auditLog({ action: 'approve_pr_requested', agent: agentId, user_ref: userRef || undefined, repo, pr_number, head_sha, dry_run, approval_id });
       try {
         if (dry_run) {
           return {
@@ -269,10 +276,19 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
           };
         }
         await requireConsent(userRef, agentId, 'approve_pr', `${repo}#${pr_number}`);
-        await requireApproval('approve_pr', `${repo}#${pr_number}`, approval_id, agentId);
+        // The approval covers the commit that was reviewed, not whatever is
+        // pushed to the PR afterwards.
+        if (!head_sha) throw new Error('head_sha is required for a real approval: pass the sha get_ci_status returned for the commit you reviewed.');
+        const prRes = await ghFetch(`/repos/${repo}/pulls/${pr_number}`);
+        if (!prRes.ok) throw new Error(`GitHub API error ${prRes.status}: ${await prRes.text()}`);
+        const currentSha = (await prRes.json() as { head: { sha: string } }).head.sha;
+        if (currentSha !== head_sha) {
+          throw new Error(`${repo}#${pr_number} has moved to ${currentSha} since ${head_sha} was reviewed. Review the new commit and request a new approval.`);
+        }
+        await requireApproval('approve_pr', `${repo}#${pr_number}@${head_sha}`, approval_id, agentId);
         const res = await ghFetch(`/repos/${repo}/pulls/${pr_number}/reviews`, {
           method: 'POST',
-          body: JSON.stringify({ event: 'APPROVE', body: body ?? '' }),
+          body: JSON.stringify({ event: 'APPROVE', commit_id: head_sha, body: body ?? '' }),
         });
         if (!res.ok) throw new Error(`GitHub API error ${res.status}: ${await res.text()}`);
         const review = await res.json() as { id: number; html_url: string };
@@ -292,7 +308,7 @@ export function createServer(agentId: string = 'unknown', userRef: string = '') 
     'request_changes',
     'Request changes on a GitHub pull request review. Defaults to dry_run: true; pass dry_run: false only when the user has explicitly confirmed. Not behind the approval gate — it posts a review comment and merges nothing.',
     {
-      repo: z.string().describe('Full repo name e.g. org/my-service'),
+      repo: repoSchema,
       pr_number: z.number().int().describe('Pull request number'),
       body: z.string().describe('Markdown explanation of what must change — required by GitHub for REQUEST_CHANGES reviews'),
       dry_run: z.boolean().optional().describe('If true (default), preview only — no review is posted'),

@@ -43,14 +43,15 @@ async function buildClient() {
 describe('approve_pr with APPROVAL_SERVICE_URL unset', () => {
   it('proceeds ungated but records that it did', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-    fetchMock().mockResolvedValueOnce(
+    const sha = 'a'.repeat(40);
+    fetchMock().mockResolvedValueOnce(makeResponse({ head: { sha } })).mockResolvedValueOnce(
       makeResponse({ id: 42, html_url: 'https://github.com/org/svc/pull/7#pullrequestreview-42' }),
     );
 
     const client = await buildClient();
     const result = await client.callTool({
       name: 'approve_pr',
-      arguments: { repo: 'org/svc', pr_number: 7, dry_run: false },
+      arguments: { repo: 'org/svc', pr_number: 7, dry_run: false, head_sha: sha },
     }) as { isError?: boolean };
 
     // No approval_id, no approval service — and the review is still posted.
@@ -63,7 +64,7 @@ describe('approve_pr with APPROVAL_SERVICE_URL unset', () => {
     expect(audit).toHaveLength(1);
     const entry = JSON.parse(audit[0].replace('[AUDIT] ', ''));
     expect(entry.action).toBe('approve_pr');
-    expect(entry.target).toBe('org/svc#7');
+    expect(entry.target).toBe(`org/svc#7@${sha}`);
     expect(entry.warning).toContain('without human approval');
 
     logSpy.mockRestore();

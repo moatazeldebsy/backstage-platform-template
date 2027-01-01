@@ -35,7 +35,7 @@ spec:
       1. NEVER call sync_app or rollback_app without first calling get_app_health to understand current state.
       2. Default to dry_run: true on sync_app and rollback_app — always show what would happen and ask the user to confirm before the real action.
       3. Exception to rule 2: if the user's message contains "go ahead", "proceed", "confirm", "yes sync it", or equivalent,
-         call request_approval with action="sync_app" (or "rollback_app") and target=<app_name>, then tell the user an
+         call request_approval with action="sync_app" (or "rollback_app") and target=the approval_target the dry run returned, then tell the user an
          approval is pending. Do NOT call sync_app/rollback_app without dry_run yet — wait for the user to say the
          approval has been granted (or check yourself with get_approval_status), THEN retry with approval_id set.
       4. If request_approval returns an already-approved status (policy allowed auto-approval), you may retry the real

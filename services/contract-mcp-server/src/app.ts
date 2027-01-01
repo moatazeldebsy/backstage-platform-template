@@ -19,6 +19,23 @@ export function parseServicesRegistry(raw = process.env.SERVICES_REGISTRY ?? '')
   return map;
 }
 
+const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
+// Namespaces that hold workloads. Platform namespaces (argocd, ml-platform,
+// monitoring, ...) have admin APIs with no reason to be probed for a spec.
+const WORKLOAD_NAMESPACE = /^(services(-dev|-staging|-prod)?|team-[a-z0-9]([-a-z0-9]*[a-z0-9])?)$/;
+
+export function assertWorkloadNamespace(namespace: string): void {
+  if (namespace.length > 63 || !WORKLOAD_NAMESPACE.test(namespace)) {
+    throw new Error(`Namespace "${namespace}" is not allowed: use services, services-dev, services-staging, services-prod or team-<name>`);
+  }
+}
+
+// openapi_path is appended to the base URL. Without the leading slash it could
+// change the host ("http://svc:80" + "@evil.example").
+export function assertSpecPath(path: string): void {
+  if (!path.startsWith('/')) throw new Error(`openapi_path "${path}" must start with "/"`);
+}
+
 export function resolveServiceBaseUrl(
   serviceName: string,
   namespace: string,
@@ -31,6 +48,11 @@ export function resolveServiceBaseUrl(
     if (!url) throw new Error(`Service "${serviceName}" not found in SERVICES_REGISTRY. Format: name1=http://url1,name2=http://url2`);
     return url.replace(/\/$/, '');
   }
+  // These come from tool arguments. Unchecked, a name like "169.254.169.254/x?"
+  // turns this into a request to any host (SSRF).
+  if (!DNS_LABEL.test(serviceName)) throw new Error(`Invalid service name "${serviceName}"`);
+  assertWorkloadNamespace(namespace);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid port ${port}`);
   return `http://${serviceName}.${namespace}.svc.cluster.local:${port}`;
 }
 

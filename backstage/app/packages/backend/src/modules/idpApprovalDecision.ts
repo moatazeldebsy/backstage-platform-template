@@ -33,9 +33,9 @@ export interface ApprovalDecisionOptions {
 }
 
 // The tools the MCP servers check consent for (scope = tool name):
-// idp-mcp-server scaffold_service, argocd-mcp-server sync_app/rollback_app,
+// idp-mcp-server scaffold_service, qa-mcp-server scaffold_test_suite, argocd-mcp-server sync_app/rollback_app,
 // github-mcp-server approve_pr.
-export const CONSENT_SCOPES = ['scaffold_service', 'sync_app', 'rollback_app', 'approve_pr'] as const;
+export const CONSENT_SCOPES = ['scaffold_service', 'scaffold_test_suite', 'sync_app', 'rollback_app', 'approve_pr'] as const;
 const AGENT_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export function createApprovalDecisionRouter(opts: ApprovalDecisionOptions): Router {

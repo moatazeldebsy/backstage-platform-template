@@ -128,3 +128,14 @@ describe('list_policy_violations', () => {
     expect(result.content[0]?.text).toContain('403');
   });
 });
+
+describe('repo argument', () => {
+  it.each(['list_vulnerable_deps', 'get_secret_rotation_status'])('%s rejects values that change the API path', async name => {
+    const client = await buildClient();
+    for (const repo of ['../user/repos?x=', 'org/..', 'org/app/pulls?x=']) {
+      const result = await client.callTool({ name, arguments: { repo } }) as { isError?: boolean };
+      expect(result.isError).toBe(true);
+    }
+    expect(fetchMock()).not.toHaveBeenCalled();
+  });
+});

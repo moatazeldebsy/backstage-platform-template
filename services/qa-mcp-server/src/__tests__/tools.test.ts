@@ -100,6 +100,16 @@ describe('scaffold_test_suite', () => {
     expect(fetchMock()).not.toHaveBeenCalled();
   });
 
+  it('rejects a known template name from another namespace', async () => {
+    const client = await buildClient();
+    const result = await client.callTool({
+      name: 'scaffold_test_suite',
+      arguments: { template_ref: 'template:evil/playwright-e2e-suite', values: { name: 'x' } },
+    });
+    expect(parseResult(result as { content: Array<{ type: string; text?: string }> })).toHaveProperty('error');
+    expect(fetchMock()).not.toHaveBeenCalled();
+  });
+
   it('knows both mobile suite templates', () => {
     expect(TEST_SUITE_TEMPLATES.has('appium-mobile-suite')).toBe(true);
     expect(TEST_SUITE_TEMPLATES.has('mobilewright-mobile-suite')).toBe(true);

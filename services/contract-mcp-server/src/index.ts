@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { register, collectDefaultMetrics, Counter, Histogram } from 'prom-client';
 import { createStore, type ContractStore } from './store.js';
 import { parseSpec, generatePactJson, generatePactTestCode, detectBreakingChanges, extractSchemaContext, generateMigrationGuide } from './generator.js';
-import { createApp, parseServicesRegistry, resolveServiceBaseUrl, findAffectedConsumers } from './app.js';
+import { createApp, parseServicesRegistry, resolveServiceBaseUrl, assertWorkloadNamespace, assertSpecPath, findAffectedConsumers } from './app.js';
 import { auditLog, getAuditLog } from './audit.js';
 import { initTracing, shutdownTracing, instrumentTools } from './telemetry.js';
 
@@ -134,7 +134,8 @@ async function probeServiceForSpec(
 ): Promise<{ specText: string; fetchedPath: string } | null> {
   for (const p of tryPaths) {
     try {
-      const res = await fetchWithTimeout(`${baseUrl}${p}`, timeoutMs);
+      // No redirects: a service could otherwise send this request to any host.
+      const res = await fetchWithTimeout(`${baseUrl}${p}`, timeoutMs, { redirect: 'manual' });
       if (res.ok) return { specText: await res.text(), fetchedPath: p };
     } catch { /* try next */ }
   }
@@ -511,6 +512,7 @@ function createServer(agentId: string = 'unknown') {
         let baseUrl: string;
         try {
           baseUrl = resolveServiceBaseUrl(service_name, namespace, port);
+          if (openapi_path) assertSpecPath(openapi_path);
         } catch (err) {
           return { content: [{ type: 'text' as const, text: String(err instanceof Error ? err.message : err) }] };
         }
@@ -605,6 +607,7 @@ function createServer(agentId: string = 'unknown') {
             .filter(c => c.name);
         } else {
           // kubernetes (default)
+          assertWorkloadNamespace(namespace);
           const data = await fetchK8s(`/api/v1/namespaces/${namespace}/services`);
           candidates = data.items
             .map(svc => (svc['metadata'] as Record<string, unknown>)?.['name'] as string)

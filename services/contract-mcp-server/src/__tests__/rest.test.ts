@@ -3,7 +3,7 @@
 
 import request from 'supertest';
 import { createStore } from '../store.js';
-import { createApp, parseServicesRegistry, resolveServiceBaseUrl } from '../app.js';
+import { assertSpecPath, createApp, parseServicesRegistry, resolveServiceBaseUrl } from '../app.js';
 
 // Minimal valid OpenAPI 3.x spec used across tests.
 const SPEC_V1 = JSON.stringify({
@@ -68,6 +68,29 @@ describe('resolveServiceBaseUrl', () => {
     it('builds cluster-local URL from service name, namespace, port', () => {
       const url = resolveServiceBaseUrl('payments', 'services', 8080, 'kubernetes');
       expect(url).toBe('http://payments.services.svc.cluster.local:8080');
+    });
+  });
+
+  describe('untrusted arguments (SSRF)', () => {
+    it.each(['169.254.169.254/latest/meta-data/?x=', 'attacker.example/spec.json?x=', 'a@b', 'a.b', ''])('rejects service name %j', name => {
+      expect(() => resolveServiceBaseUrl(name, 'services', 80, 'kubernetes')).toThrow('Invalid service name');
+    });
+
+    it.each(['ml-platform', 'argocd', 'kube-system', 'services.evil', '../x', 'team-'])('rejects namespace %j', ns => {
+      expect(() => resolveServiceBaseUrl('payments', ns, 80, 'kubernetes')).toThrow('is not allowed');
+    });
+
+    it.each(['services-dev', 'services-staging', 'services-prod', 'team-payments'])('allows namespace %s', ns => {
+      expect(resolveServiceBaseUrl('payments', ns, 80, 'kubernetes')).toBe(`http://payments.${ns}.svc.cluster.local:80`);
+    });
+
+    it.each([0, 70000, 80.5])('rejects port %d', port => {
+      expect(() => resolveServiceBaseUrl('payments', 'services', port, 'kubernetes')).toThrow('Invalid port');
+    });
+
+    it('requires a leading slash on the spec path', () => {
+      expect(() => assertSpecPath('@attacker.example/')).toThrow('must start with');
+      expect(() => assertSpecPath('/openapi.json')).not.toThrow();
     });
   });
 

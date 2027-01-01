@@ -29,12 +29,12 @@ Without `--adp`, the base AI stack is unchanged.
 | **Approval gate** for mutating actions, with an `/approvals` page in Backstage | `approval-service` | [Agent Approvals](agent-approvals.md) |
 
 The gate is enforced in the tool servers, not only in prompts: `sync_app`,
-`rollback_app`, `approve_pr` and `scaffold_service` refuse a real call without an
-approved `approval_id`. For scaffolding, the approval is bound to the template and
+`rollback_app`, `approve_pr`, `scaffold_service` and `scaffold_test_suite` refuse a
+real call without an approved `approval_id`. For scaffolding, the approval is bound to the template and
 a hash of the exact values, and carries a cost estimate; see
 [Agent Approvals → Scaffolding through an agent](agent-approvals.md#scaffolding-through-an-agent).
 Which actions need approval is set in `kubernetes/kagent/policies/configmap.yaml`
-(by default `rollback_app` always, `sync_app` on `prod-*` apps, and every template
+(by default `rollback_app` always, `sync_app` on production apps or with a chosen revision or prune, and every template
 except the PR-only ones). Only Backstage can record a decision: approval-service
 requires a [decider token](agent-approvals.md#decider-token) that agents and MCP
 servers don't have. Every decision is written to the audit log.

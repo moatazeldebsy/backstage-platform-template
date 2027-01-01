@@ -2770,7 +2770,7 @@ else
         kubectl rollout restart deployment/approval-service -n services-dev >/dev/null
       fi
       if $_st_new; then
-        for _ast_dep in idp-mcp-server argocd-mcp-server github-mcp-server; do
+        for _ast_dep in idp-mcp-server argocd-mcp-server github-mcp-server qa-mcp-server; do
           if kubectl get deployment "$_ast_dep" -n services-dev >/dev/null 2>&1; then
             kubectl rollout restart "deployment/${_ast_dep}" -n services-dev >/dev/null
           fi

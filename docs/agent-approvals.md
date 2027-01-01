@@ -28,6 +28,7 @@ A mutating tool call fails unless it carries an `approval_id` whose recorded sta
 | Enforcement on `sync_app` / `rollback_app` | `services/argocd-mcp-server/src/server.ts` (`requireApproval`) |
 | Enforcement on `approve_pr` | `services/github-mcp-server/src/server.ts` |
 | Enforcement on `scaffold_service` | `services/idp-mcp-server/src/server.ts` (`gateScaffold`) |
+| Enforcement on `scaffold_test_suite` | `services/qa-mcp-server/src/approval.ts` (`gateTestSuite`) |
 | Approvals UI | `backstage/app/packages/app/src/extensions.tsx` (`ApprovalsPage`) |
 
 The `agent_approvals` table lives on the **existing Backstage Postgres** — RDS on AWS, the docker-compose pgvector container locally (reached from Kind pods via `host.docker.internal`). No new database.
@@ -42,6 +43,16 @@ The `agent_approvals` table lives on the **existing Backstage Postgres** — RDS
 
 Beyond "is it approved", `requireApproval()` rejects a mismatched `action`/`target` pair — an approval issued for `sync_app` on `dev-hello-service` cannot be replayed against `prod-payments-api`. Without that check the gate would be a rubber stamp.
 
+The target also carries what the call will do, so an approval can't be reused for something the approver didn't see:
+
+| Action | Target |
+|---|---|
+| `sync_app` | `<app>` for a plain sync; `<app>@<sha>`, `<app>@HEAD+prune` or `<app>@<sha>+prune` otherwise. A revision must be a full commit SHA, because a branch or tag could move after the approval |
+| `rollback_app` | `<app>@<revision_id>` |
+| `approve_pr` | `<repo>#<pr>@<head_sha>`. The call is refused if the PR has new commits, and the review is pinned to that commit |
+
+The ArgoCD dry runs return this string as `approval_target`, and the "Approval required" error quotes it.
+
 **Approvals are single-use.** Right before acting, every gate (`requireApproval()` in argocd-mcp-server and github-mcp-server, and `scaffold_service` in idp-mcp-server) calls `POST /approvals/:id/consume`. approval-service marks the approval used in one conditional `UPDATE`, which matches only if the approval is approved, unused, and for this exact action and target. So one human decision authorises one action. A second call with the same `approval_id`, including a concurrent one, gets 409 and is refused with "has already been used". A retry after a failed action needs a new approval too, because the approval is consumed before the action runs. That's on purpose: a failed sync or scaffold should go back to a human.
 
 ### Scaffolding through an agent
@@ -50,9 +61,9 @@ Beyond "is it approved", `requireApproval()` rejects a mismatched `action`/`targ
 
 1. The agent calls `scaffold_service` without `approval_id`. If the policy requires approval, nothing is created. The tool files an approval whose context holds a summary, the agent's `reason`, the template's `idp.io/estimated-monthly-usd` annotation (`unknown` if missing), the exact values and `values_sha256`. It returns `status: pending_approval` with the `approval_id` and the approvals URL.
 2. A teammate other than the requester approves it on `/approvals`, which shows the summary, reason, cost and values.
-3. The agent calls `scaffold_service` again with the same values and the `approval_id`. The call runs only if the approval is `approved`, was issued for `scaffold_service` on the same template, and the values stored on the approval (the ones the approver saw) hash to the same SHA-256 as the values sent now (key-sorted JSON). An approved S3 bucket can't be replayed as an RDS instance, or with a different name. `request_approval` refuses `action: scaffold_service`, so an agent can't file a scaffold approval with a context of its own making.
+3. The agent calls `scaffold_service` again with the same values and the `approval_id`. The call runs only if the approval is `approved`, was issued for `scaffold_service` on the same template, and the values stored on the approval (the ones the approver saw) hash to the same SHA-256 as the values sent now (key-sorted JSON). An approved S3 bucket can't be replayed as an RDS instance, or with a different name. `request_approval` refuses both scaffold actions, so an agent can't file a scaffold approval with a context of its own making.
 
-Templates that only open a PR on an existing repo, or only touch local Kind, are auto-approved (see the policy below); the PR review is their gate. `scaffold_test_suite` (qa-mcp-server) is not routed through the policy: it only accepts test-suite templates, which open PRs. With `APPROVAL_SERVICE_URL` unset, `scaffold_service` runs ungated and logs `approval_gate_disabled`, the same fail-open behaviour as the other servers.
+Templates that only open a PR on an existing repo, or only touch local Kind, are auto-approved (see the policy below); the PR review is their gate. `scaffold_test_suite` (qa-mcp-server, `src/approval.ts`) follows the same three steps and always needs approval, because every test-suite template can create a GitHub repo. With `APPROVAL_SERVICE_URL` unset, `scaffold_service` runs ungated and logs `approval_gate_disabled`, the same fail-open behaviour as the other servers.
 
 ---
 
@@ -62,15 +73,17 @@ Templates that only open a PR on an existing repo, or only touch local Kind, are
 
 | Action | Target pattern | Requires approval | Rationale |
 |---|---|---|---|
-| `sync_app` | `prod-*` | yes | Production sync always needs a human |
+| `sync_app` | `prod-*`, `*-prod*` | yes | Production sync always needs a human |
+| `sync_app` | `*@*` | yes | A chosen revision or a prune can deploy unreviewed code or delete resources |
 | `sync_app` | `*` | no | Non-prod sync is reversible by another sync |
 | `rollback_app` | `*` | yes | Reverts a live deployment regardless of environment |
 | `approve_pr` | `*` | yes | Merge-enabling action |
 | `request_changes` | `*` | no | Blocks merge rather than enabling it |
+| `scaffold_test_suite` | `*` | yes | Creates a GitHub repo, and some templates create secrets |
 | `scaffold_service` | `default/slo-definition`, `default/enable-datadog-apm`, `default/enable-langfuse-tracing`, `default/enable-security-scanning`, `default/deploy-to-kind` | no | Opens a PR on an existing repo, or deploys to local Kind only |
 | `scaffold_service` | `*` | yes | Creates repos, cloud resources, IAM, namespaces or secrets |
 
-`targetPattern` supports exact match, a `prefix-*` glob, and `*`. **An action with no matching rule fails safe** — it requires approval (`matchedRule: "default-fallback"`). Adding a new mutating tool therefore defaults to gated, not open.
+`targetPattern` supports exact match and `*` anywhere in the pattern. **An action with no matching rule fails safe** — it requires approval (`matchedRule: "default-fallback"`). Adding a new mutating tool therefore defaults to gated, not open.
 
 `src/policy.ts` also carries a `DEFAULT_POLICY` used only when the ConfigMap isn't mounted (local `npm run dev`, unit tests). It is stricter than the shipped policy — every `sync_app` requires approval. Don't read it as the deployed behaviour.
 
@@ -126,10 +139,10 @@ Every other endpoint (`/policy/check`, creating, listing, reading and consuming 
 | Where | What holds the token |
 |---|---|
 | approval-service | `SERVICE_TOKEN` from Secret `approval-service-auth` (namespace `services-dev`) |
-| `idp-mcp-server`, `argocd-mcp-server`, `github-mcp-server` | `APPROVAL_SERVICE_TOKEN`, from the same Secret's `SERVICE_TOKEN` key (`helm-values-*.yaml`) |
+| `idp-mcp-server`, `argocd-mcp-server`, `github-mcp-server`, `qa-mcp-server` | `APPROVAL_SERVICE_TOKEN`, from the same Secret's `SERVICE_TOKEN` key (`helm-values-*.yaml`) |
 | Backstage | Sends its decider token, which approval-service also accepts here. The Approvals page lists through `GET /api/idp-approvals/approvals` |
 
-`bootstrap-ai.sh --adp` generates `SERVICE_TOKEN` next to `DECIDER_TOKEN`, reuses it when it exists, and restarts approval-service and the three MCP servers when it's new. With neither token set, these endpoints fail closed with **503**. The Secret lives in `services-dev` only: an MCP server running from `helm-values-staging.yaml` or `helm-values-prod.yaml` in another namespace needs a copy of `approval-service-auth` there, or its gated calls are refused with 401.
+`bootstrap-ai.sh --adp` generates `SERVICE_TOKEN` next to `DECIDER_TOKEN`, reuses it when it exists, and restarts approval-service and the four MCP servers when it's new. With neither token set, these endpoints fail closed with **503**. The Secret lives in `services-dev` only: an MCP server running from `helm-values-staging.yaml` or `helm-values-prod.yaml` in another namespace needs a copy of `approval-service-auth` there, or its gated calls are refused with 401.
 
 To call approval-service by hand as an admin (granting consent, the end-to-end test below):
 
