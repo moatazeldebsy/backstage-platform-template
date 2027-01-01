@@ -90,17 +90,18 @@ PY
 }
 check jwks jwks_matches
 
-# The same token with its iat moved back.
-aged() { # days
+# The same token with its iat moved back (forward, if negative).
+aged_seconds() { # seconds
   python3 - "$TOKEN" "$1" <<'PY'
 import base64, json, sys
 header, body, sig = sys.argv[1].split(".")
 claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-claims["iat"] -= int(sys.argv[2]) * 24 * 3600
+claims["iat"] -= int(sys.argv[2])
 body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
 print(".".join([header, body, sig]))
 PY
 }
+aged() { aged_seconds $(($1 * 24 * 3600)); } # days
 refuses stale-fresh agent_token_stale "$TOKEN" "$TOOLS" "$KID"
 refuses stale-tools-reordered agent_token_stale "$TOKEN" '["q\"uo\\te", "a_tool", "b_tool"]' "$KID"
 refuses stale-29-days agent_token_stale "$(aged 29)" "$TOOLS" "$KID"
@@ -109,6 +110,22 @@ check stale-tools-changed agent_token_stale "$TOKEN" '["a_tool", "b_tool"]' "$KI
 check stale-other-kid agent_token_stale "$TOKEN" "$TOOLS" 0000000000000000
 check stale-empty agent_token_stale "" "$TOOLS" "$KID"
 check stale-garbage agent_token_stale not.a.jwt "$TOOLS" "$KID"
+check stale-no-signature agent_token_stale "${TOKEN%.*}" "$TOOLS" "$KID"
+check stale-empty-signature agent_token_stale "${TOKEN%.*}." "$TOOLS" "$KID"
+check stale-extra-part agent_token_stale "$TOKEN.x" "$TOOLS" "$KID"
+refuses stale-clock-skew agent_token_stale "$(aged_seconds -30)" "$TOOLS" "$KID"
+check stale-future-iat agent_token_stale "$(aged -1)" "$TOOLS" "$KID"
+
+# A python3 that dies, or says nothing, must not read as fresh.
+stale_with_python() { # exit-status
+  mkdir -p "$WORK/python-$1"
+  printf '#!/bin/sh\nexit %s\n' "$1" > "$WORK/python-$1/python3"
+  chmod +x "$WORK/python-$1/python3"
+  (PATH="$WORK/python-$1:$PATH"; agent_token_stale "$TOKEN" "$TOOLS" "$KID")
+}
+for status in 127 137 0; do
+  check "stale-python-exits-$status" stale_with_python "$status"
+done
 
 # ── The issue command ─────────────────────────────────────────────────────────
 mkdir "$WORK/bin" "$WORK/tmp"

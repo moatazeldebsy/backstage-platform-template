@@ -63,21 +63,23 @@ print(json.dumps({"keys": [{"kty": "RSA", "kid": sys.argv[1], "alg": "RS256",
 ' "$kid"
 }
 
-# Succeeds if the token must be reissued: older than 30 days, other tools, signed
-# with another key, or unreadable. It does not verify the signature.
+# Succeeds if the token must be reissued: older than 30 days or dated ahead,
+# other tools, signed with another key, or unreadable. It does not verify the
+# signature. Only a "fresh" answer counts as fresh, so a python3 that dies means
+# reissue.
 agent_token_stale() { # jwt tools-json kid
-  printf '%s' "$1" | python3 -c '
+  local verdict
+  verdict="$(printf '%s' "$1" | python3 -c '
 import base64, json, sys, time
-try:
-    header, claims = (json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
-                      for p in sys.stdin.read().split(".")[:2])
-    fresh = (header["kid"] == sys.argv[2]
-             and sorted(claims["tools"]) == sorted(json.loads(sys.argv[1]))
-             and time.time() - claims["iat"] <= 30 * 24 * 3600)
-except Exception:
-    fresh = False
-sys.exit(1 if fresh else 0)
-' "$2" "$3"
+header, claims, sig = sys.stdin.read().split(".")
+header, claims = (json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+                  for p in (header, claims))
+if (sig and header["kid"] == sys.argv[2]
+        and sorted(claims["tools"]) == sorted(json.loads(sys.argv[1]))
+        and -60 <= time.time() - claims["iat"] <= 30 * 24 * 3600):
+    print("fresh")
+' "$2" "$3" 2>/dev/null)" || return 0
+  [[ "$verdict" != "fresh" ]]
 }
 
 # ── Command ───────────────────────────────────────────────────────────────────
