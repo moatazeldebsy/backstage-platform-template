@@ -15,7 +15,7 @@ service:
   port: 3001
   targetPort: 3001
 ingress:
-  # Disabled: /mcp has no authentication, and nothing uses this ALB — Backstage and
+  # Disabled: /mcp is for the AI Gateway only, and nothing uses this ALB — Backstage and
   # KAgent reach the server over in-cluster Service DNS. See helm-values-aws.yaml.
   enabled: false
   className: alb
