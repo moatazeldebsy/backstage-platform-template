@@ -272,6 +272,9 @@ jobs:
           find scripts -name '*.sh' -type f -print0 \
             | xargs -0 shellcheck --severity=error --exclude=SC1091
 
+      - name: agent-token.sh tests
+        run: bash scripts/tests/agent-token.test.sh
+
       - name: prereqs.sh smoke (check --json, install --dry-run)
         run: |
           set -euo pipefail
