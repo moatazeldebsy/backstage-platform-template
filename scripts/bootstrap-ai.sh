@@ -502,7 +502,6 @@ source "${REPO_ROOT}/scripts/agent-token.sh"
 _GATEWAY_TARGETS="idp qa contract github argocd cost incident security"
 # Set by _ensure_agent_signing_key. The key file is removed on exit.
 _AGENT_KEY_FILE=""
-_AGENT_KID=""
 
 # Prints one value of a Secret, or nothing if it doesn't exist.
 _secret_value() { # namespace secret key
@@ -513,10 +512,17 @@ _secret_value() { # namespace secret key
 }
 
 # Writes stdin to a Secret. --destroy finds these Secrets by the label.
+# When a patch fails, kubectl prints it, value included: those lines are dropped.
 _put_secret() { # namespace secret key
-  kubectl create secret generic "$2" -n "$1" --from-file="$3=/dev/stdin" --dry-run=client -o yaml \
+  local err
+  err="$(kubectl create secret generic "$2" -n "$1" --from-file="$3=/dev/stdin" --dry-run=client -o yaml \
     | kubectl label --local -f - idp.io/gateway-auth=true -o yaml \
-    | kubectl apply -f - >/dev/null
+    | kubectl apply -f - 2>&1 >/dev/null)" && return 0
+  printf '%s\n' "$err" | grep -v '{' >&2 || true
+  if [[ "$err" == *"field is immutable"* ]]; then
+    echo "Secret ${1}/${2} can't be changed. Delete it, then re-run: kubectl delete secret ${2} -n ${1}" >&2
+  fi
+  return 1
 }
 
 # A pod reads a Secret only when it starts, and kagent-controller doesn't notice
@@ -555,7 +561,6 @@ _ensure_agent_signing_key() {
     check "Secret agent-token-signing-key created"
   fi
   jwks="$(agent_token_jwks "$_AGENT_KEY_FILE")" || return 1
-  _AGENT_KID="$(printf '%s' "$jwks" | python3 -c 'import json, sys; print(json.load(sys.stdin)["keys"][0]["kid"])')" || return 1
 
   current="$(kubectl get configmap ai-gateway-jwks -n ml-platform --ignore-not-found \
     -o 'jsonpath={.data.jwks\.json}')" || return 1
@@ -568,13 +573,12 @@ _ensure_agent_signing_key() {
 }
 
 # The secret the gateway sends and the MCP servers require, same in both
-# namespaces. Marks the servers that run without it, for _restart_mcp_servers.
+# namespaces. Backstage may create Secrets in services-dev, so a value found only
+# there is replaced, never adopted. Marks the servers that run without it, for
+# _restart_mcp_servers.
 _ensure_gateway_secret() {
   local secret current ns target
   secret="$(_secret_value ml-platform mcp-gateway-auth MCP_GATEWAY_TOKEN)" || return 1
-  if [[ -z "$secret" ]]; then
-    secret="$(_secret_value services-dev mcp-gateway-auth MCP_GATEWAY_TOKEN)" || return 1
-  fi
   if [[ -z "$secret" ]]; then
     secret="$(openssl rand -hex 32)" || return 1
     [[ -n "$secret" ]] || return 1
@@ -725,7 +729,7 @@ _warn_mcp_auth() {
 _ensure_agent_token() { # name tools-json
   local current token
   current="$(_secret_value kagent "${1}-gateway-token" authorization)" || return 1
-  if [[ "$current" == "Bearer "* ]] && ! agent_token_stale "${current#Bearer }" "$2" "$_AGENT_KID"; then
+  if [[ "$current" == "Bearer "* ]] && ! agent_token_stale "${current#Bearer }" "$1" "$2" "$_AGENT_KEY_FILE"; then
     return 0
   fi
   token="$(agent_token_sign "$_AGENT_KEY_FILE" "$1" "$2")" || return 1

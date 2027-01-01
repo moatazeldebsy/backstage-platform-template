@@ -117,9 +117,9 @@ describe('signAgentToken', () => {
       expect(ourExp - ourIat).toBe(theirExp - theirIat);
       expect(typeof ourId).toBe(typeof theirId);
 
-      const stale = 'if agent_token_stale "$1" "$2" "$3"; then echo stale; else echo fresh; fi';
-      expect(bash(stale, token, JSON.stringify(tools), decode(theirs[0]).kid)).toBe('fresh');
-      expect(bash(stale, token, '["catalog_search"]', decode(theirs[0]).kid)).toBe('stale');
+      const stale = 'if agent_token_stale "$1" my-agent "$2" "$3"; then echo stale; else echo fresh; fi';
+      expect(bash(stale, token, JSON.stringify(tools), key)).toBe('fresh');
+      expect(bash(stale, token, '["catalog_search"]', key)).toBe('stale');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

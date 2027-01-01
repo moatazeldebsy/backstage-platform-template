@@ -90,38 +90,47 @@ PY
 }
 check jwks jwks_matches
 
-# The same token with its iat moved back (forward, if negative).
+# The same token with its iat moved back (forward, if negative), signed again.
 aged_seconds() { # seconds
-  python3 - "$TOKEN" "$1" <<'PY'
+  local unsigned
+  unsigned="$(python3 - "$TOKEN" "$1" <<'PY'
 import base64, json, sys
-header, body, sig = sys.argv[1].split(".")
+header, body, _ = sys.argv[1].split(".")
 claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
 claims["iat"] -= int(sys.argv[2])
-body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
-print(".".join([header, body, sig]))
+print(header + "." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("="))
 PY
+)"
+  printf '%s.%s' "$unsigned" "$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign "$KEY" | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
 }
 aged() { aged_seconds $(($1 * 24 * 3600)); } # days
-refuses stale-fresh agent_token_stale "$TOKEN" "$TOOLS" "$KID"
-refuses stale-tools-reordered agent_token_stale "$TOKEN" '["q\"uo\\te", "a_tool", "b_tool"]' "$KID"
-refuses stale-29-days agent_token_stale "$(aged 29)" "$TOOLS" "$KID"
-check stale-31-days agent_token_stale "$(aged 31)" "$TOOLS" "$KID"
-check stale-tools-changed agent_token_stale "$TOKEN" '["a_tool", "b_tool"]' "$KID"
-check stale-other-kid agent_token_stale "$TOKEN" "$TOOLS" 0000000000000000
-check stale-empty agent_token_stale "" "$TOOLS" "$KID"
-check stale-garbage agent_token_stale not.a.jwt "$TOOLS" "$KID"
-check stale-no-signature agent_token_stale "${TOKEN%.*}" "$TOOLS" "$KID"
-check stale-empty-signature agent_token_stale "${TOKEN%.*}." "$TOOLS" "$KID"
-check stale-extra-part agent_token_stale "$TOKEN.x" "$TOOLS" "$KID"
-refuses stale-clock-skew agent_token_stale "$(aged_seconds -30)" "$TOOLS" "$KID"
-check stale-future-iat agent_token_stale "$(aged -1)" "$TOOLS" "$KID"
+openssl genrsa -out "$WORK/other.pem" 2048 2>/dev/null
+stale() { agent_token_stale "$1" cost-agent "${2:-$TOOLS}" "${3:-$KEY}"; } # jwt [tools-json [private.pem]]
+refuses stale-fresh stale "$TOKEN"
+refuses stale-tools-reordered stale "$TOKEN" '["q\"uo\\te", "a_tool", "b_tool"]'
+refuses stale-29-days stale "$(aged 29)"
+check stale-31-days stale "$(aged 31)"
+check stale-tools-changed stale "$TOKEN" '["a_tool", "b_tool"]'
+check stale-other-key stale "$TOKEN" "$TOOLS" "$WORK/other.pem"
+check stale-missing-key stale "$TOKEN" "$TOOLS" "$WORK/missing.pem"
+check stale-empty stale ""
+check stale-garbage stale not.a.jwt
+check stale-no-signature stale "${TOKEN%.*}"
+check stale-empty-signature stale "${TOKEN%.*}."
+check stale-extra-part stale "$TOKEN.x"
+refuses stale-clock-skew stale "$(aged_seconds -30)"
+check stale-future-iat stale "$(aged -1)"
+# Anyone can read the kid and make up the rest.
+OTHER="$(agent_token_sign "$WORK/other.pem" cost-agent "$TOOLS")"
+check stale-forged-signature stale "${TOKEN%.*}.${OTHER##*.}"
+check stale-other-name stale "$(agent_token_sign "$KEY" app:cost-agent "$TOOLS")"
 
 # A python3 that dies, or says nothing, must not read as fresh.
 stale_with_python() { # exit-status
   mkdir -p "$WORK/python-$1"
   printf '#!/bin/sh\nexit %s\n' "$1" > "$WORK/python-$1/python3"
   chmod +x "$WORK/python-$1/python3"
-  (PATH="$WORK/python-$1:$PATH"; agent_token_stale "$TOKEN" "$TOOLS" "$KID")
+  (PATH="$WORK/python-$1:$PATH"; stale "$TOKEN")
 }
 for status in 127 137 0; do
   check "stale-python-exits-$status" stale_with_python "$status"

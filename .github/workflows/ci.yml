@@ -275,6 +275,9 @@ jobs:
       - name: agent-token.sh tests
         run: bash scripts/tests/agent-token.test.sh
 
+      - name: bootstrap-ai.sh gateway secret tests
+        run: bash scripts/tests/gateway-secret.test.sh
+
       - name: prereqs.sh smoke (check --json, install --dry-run)
         run: |
           set -euo pipefail

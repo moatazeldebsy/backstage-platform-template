@@ -63,19 +63,20 @@ print(json.dumps({"keys": [{"kty": "RSA", "kid": sys.argv[1], "alg": "RS256",
 ' "$kid"
 }
 
-# Succeeds if the token must be reissued: older than 30 days or dated ahead,
-# other tools, signed with another key, or unreadable. It does not verify the
-# signature. Only a "fresh" answer counts as fresh, so a python3 that dies means
-# reissue.
-agent_token_stale() { # jwt tools-json kid
-  local verdict
-  verdict="$(printf '%s' "$1" | python3 -c '
+# Succeeds if the token must be reissued: older than 30 days or dated ahead, for
+# another name, with other tools, not signed with this key, or unreadable. RS256
+# always gives the same signature, so signing again verifies it. Only a "fresh"
+# answer counts as fresh, so an openssl or python3 that dies means reissue.
+agent_token_stale() { # jwt name tools-json private.pem
+  local unsigned="${1%.*}" sig verdict
+  sig="$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign "$4" 2>/dev/null | _agent_token_b64url)" || return 0
+  [[ -n "$sig" && "$1" == "${unsigned}.${sig}" ]] || return 0
+  verdict="$(printf '%s' "$unsigned" | python3 -c '
 import base64, json, sys, time
-header, claims, sig = sys.stdin.read().split(".")
-header, claims = (json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
-                  for p in (header, claims))
-if (sig and header["kid"] == sys.argv[2]
-        and sorted(claims["tools"]) == sorted(json.loads(sys.argv[1]))
+_, claims = sys.stdin.read().split(".")
+claims = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))
+if (claims["sub"] == sys.argv[1]
+        and sorted(claims["tools"]) == sorted(json.loads(sys.argv[2]))
         and -60 <= time.time() - claims["iat"] <= 30 * 24 * 3600):
     print("fresh")
 ' "$2" "$3" 2>/dev/null)" || return 0
