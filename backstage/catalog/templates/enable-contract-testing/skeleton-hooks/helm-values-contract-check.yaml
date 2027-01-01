@@ -3,17 +3,16 @@
 #
 # PostSync: after every deploy, pulls /openapi.json and registers the contract,
 #           then runs a full compatibility report against all known consumers.
-# PreSync:  (optional) set checkBreaking: true in CI with fromVersion/toVersion
-#           to block deploys that introduce breaking API changes.
+# PreSync:  (optional) set checkBreaking: true with fromVersion/toVersion to
+#           block ArgoCD syncs that introduce breaking API changes.
 
 contractCheck:
   enabled: true
   mcpServerUrl: "http://contract-mcp-server.services-dev.svc.cluster.local:3003"
   checkBreaking: false
-  # Enable PreSync breaking-change check from CI:
-  #   helm upgrade ${{ values.providerName }} ... \
-  #     --set contractCheck.checkBreaking=true \
-  #     --set contractCheck.fromVersion=<current-tag> \
-  #     --set contractCheck.toVersion=<new-tag>
+  # The PreSync check runs only in ArgoCD syncs, so set checkBreaking, fromVersion
+  # and toVersion for ${{ values.providerName }} in the values ArgoCD syncs.
+  # Versions are the spec's info.version, not image tags.
+  # To gate pull requests instead, see docs/contract-testing.md in the platform repo.
   fromVersion: ""
   toVersion: ""

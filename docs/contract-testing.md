@@ -686,8 +686,8 @@ The hooks use the contract server's REST API, not `/mcp`, so they carry no gatew
 contractCheck:
   enabled: true
   checkBreaking: true
-  fromVersion: "1.2.0"   # info.version of the deployed spec (set by CI)
-  toVersion: "2.0.0"     # info.version of the new spec      (set by CI)
+  fromVersion: "1.2.0"   # info.version of the deployed spec
+  toVersion: "2.0.0"     # info.version of the new spec
 ```
 
 Both are **spec versions** as registered, not image tags. Before syncing, a Job calls `POST /api/breaking-changes`:
@@ -699,35 +699,28 @@ Both are **spec versions** as registered, not image tags. Before syncing, a Job 
 | A version is not registered (404) | Succeeds, but logs **NOT CHECKED**: nothing was compared |
 | Anything else, or no connection | Fails: the check could not run |
 
-Register the new spec before the sync, or every run is NOT CHECKED. The default in-memory store also forgets all versions when the contract server restarts. Bump `info.version` whenever the API changes: registering a changed spec under the same version overwrites the baseline.
+The PreSync hook runs only in ArgoCD syncs. It needs `enabled`, `checkBreaking`, `fromVersion` and `toVersion` in the values ArgoCD syncs, and it looks the service up under the chart's full name (release `my-service` gives `my-service-service-template` unless `fullnameOverride` is set). The default in-memory store forgets all versions when the contract server restarts.
 
-`fromVersion` must be the version that is **running**, not the latest one registered: after a blocked run the registry already holds the new version, and comparing it with itself passes. This step reads it from the deployed service, and stops a changed spec that kept its version:
+**Gate in CI.** To block a pull request, call the REST API from the job. This fails on a breaking change and when the server does not answer:
 
-```yaml
-- name: Register the new spec and pass both versions to the PreSync gate
-  run: |
-    set -euo pipefail
-    SERVER=http://contract-mcp-server.idp.local
-    NAMESPACE=services
-    TO=$(jq -r .info.version openapi.json)
-    FROM=   # stays empty on the first deploy
-    if [ -n "$(kubectl get svc "$SERVICE" -n "$NAMESPACE" --ignore-not-found -o name)" ]; then
-      kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/$SERVICE:80/proxy/openapi.json" > deployed.json
-      FROM=$(jq -r .info.version deployed.json)
-      if [ "$FROM" = "$TO" ] && ! jq -e --slurpfile new openapi.json '. == $new[0]' deployed.json > /dev/null; then
-        echo "The spec changed but info.version is still $TO. Bump it." >&2
-        exit 1
-      fi
-    fi
-    curl -sf -X POST "$SERVER/api/contracts/$SERVICE/$TO" \
-      -H "Content-Type: application/json" --data-binary @openapi.json
-    helm upgrade "$SERVICE" helm/service-template \
-      --set-string contractCheck.fromVersion="$FROM" \
-      --set-string contractCheck.toVersion="$TO" \
-      --set contractCheck.checkBreaking=true
+```bash
+set -euo pipefail
+API=http://contract-mcp-server.idp.local/api
+SERVICE=my-service
+git show origin/main:openapi.json > base.json   # the spec in production (fetch main first)
+FROM=$(jq -r .info.version base.json)
+TO=$(jq -r .info.version openapi.json)
+if [ "$FROM" = "$TO" ] && ! cmp -s base.json openapi.json; then
+  echo "The spec changed: bump info.version" >&2; exit 1
+fi
+for spec in base.json openapi.json; do
+  curl -sSf -X POST "$API/contracts/$SERVICE" -H "Content-Type: application/json" --data-binary "@$spec"
+done
+curl -sS --fail-with-body -X POST "$API/breaking-changes" -H "Content-Type: application/json" \
+  -d "{\"service_name\":\"$SERVICE\",\"from_version\":\"$FROM\",\"to_version\":\"$TO\"}"
 ```
 
-The hook Jobs run in the service's namespace and must reach the contract server in `services-dev`. The policies in `kubernetes/network-policies/default-deny.yaml` do not admit other namespaces' pods, so where they are enforced, hooks outside `services-dev` cannot connect and fail.
+The hook Jobs run in the service's namespace and must reach the contract server in `services-dev`. The policies in `kubernetes/network-policies/default-deny.yaml` do not admit other namespaces' pods. Where they are enforced, hooks outside `services-dev` cannot connect: PreSync fails, and PostSync succeeds but says the contract was not registered.
 
 ---
 
