@@ -597,19 +597,19 @@ _ensure_gateway_secret() {
   done
 }
 
-# Secret <name>-gateway-token, reissued only when stale (agent_token_stale).
-_ensure_agent_token() { # namespace name tools-json
+# Secret <name>-gateway-token in kagent, reissued only when stale
+# (agent_token_stale).
+_ensure_agent_token() { # name tools-json
   local current token
-  current="$(_secret_value "$1" "${2}-gateway-token" authorization)" || return 1
-  if [[ "$current" == "Bearer "* ]] && ! agent_token_stale "${current#Bearer }" "$3" "$_AGENT_KID"; then
+  current="$(_secret_value kagent "${1}-gateway-token" authorization)" || return 1
+  if [[ "$current" == "Bearer "* ]] && ! agent_token_stale "${current#Bearer }" "$2" "$_AGENT_KID"; then
     return 0
   fi
-  token="$(agent_token_sign "$_AGENT_KEY_FILE" "$2" "$3")" || return 1
+  token="$(agent_token_sign "$_AGENT_KEY_FILE" "$1" "$2")" || return 1
   [[ -n "$token" ]] || return 1
-  # The eval pipeline isn't an agent: each run reads its Secret afresh.
-  [[ "$2" == "llm-eval" ]] || _mark_restart kagent kagent-controller || return 1
-  printf 'Bearer %s' "$token" | _put_secret "$1" "${2}-gateway-token" authorization || return 1
-  info "  Issued a gateway token for ${2}"
+  _mark_restart kagent kagent-controller || return 1
+  printf 'Bearer %s' "$token" | _put_secret kagent "${1}-gateway-token" authorization || return 1
+  info "  Issued a gateway token for ${1}"
 }
 
 # Reads an Agent, or a list of them, as JSON. Prints one line for each that uses
@@ -661,34 +661,43 @@ _ensure_manifest_tokens() { # manifest...
     line="$(printf '%s' "$json" | _gateway_agents)" || return 1
     [[ -n "$line" ]] || continue
     IFS=$'\t' read -r ns name tools patch <<< "$line"
-    _ensure_agent_token "$ns" "$name" "$tools" || return 1
+    _ensure_agent_token "$name" "$tools" || return 1
   done
 }
 
-# The same for every Agent in the cluster, such as scaffolded ones, and makes
-# those that don't send their token yet do so.
+# The same for every other Agent in kagent, such as scaffolded ones, and makes
+# those that don't send their token yet do so. A token only carries the agent's
+# name, so an Agent in another namespace could pass for a platform agent: it
+# gets none.
 _ensure_cluster_agent_tokens() {
-  local json agents ns name tools patch
+  local json agents ns name tools patch elsewhere=""
   json="$(kubectl get agents.kagent.dev -A -o json)" || return 1
   agents="$(printf '%s' "$json" | _gateway_agents)" || return 1
   while IFS=$'\t' read -r ns name tools patch; do
     [[ -n "$ns" ]] || continue
-    case "$name" in
-      kagent-controller|llm-eval)
-        warn "Agent ${ns}/${name} has a reserved name, so it gets no gateway token. Rename it."
-        continue ;;
-    esac
-    _ensure_agent_token "$ns" "$name" "$tools" || return 1
+    if [[ "$ns" != "kagent" ]]; then
+      elsewhere="${elsewhere} ${ns}/${name}"
+      continue
+    fi
+    # That name and its Secret belong to the controller, which may list every tool.
+    if [[ "$name" == "kagent-controller" ]]; then
+      warn "Agent ${ns}/${name} uses a reserved name, so it gets no gateway token and no tools. Rename it."
+      continue
+    fi
+    _ensure_agent_token "$name" "$tools" || return 1
     [[ -n "$patch" ]] || continue
     kubectl patch agents.kagent.dev "$name" -n "$ns" --type=json -p "$patch" >/dev/null || return 1
     info "  Agent ${ns}/${name} now sends its gateway token"
   done <<< "$agents"
+  [[ -z "$elsewhere" ]] || warn "Agents outside the kagent namespace get no AI Gateway tools:${elsewhere}"
 }
 
 # Backstage signs tokens for the agents it scaffolds. Same delivery as
 # APPROVAL_SERVICE_DECIDER_TOKEN below: local/backstage/.env, or a Secret on AWS.
+# Locally, a file marks a restart that is still due, like _mark_restart.
 _sync_backstage_signing_key() {
-  local key current env_file compose
+  local key current env_file compose containers
+  local pending="${CACHE_DIR}/backstage-agent-key.pending"
   key="$(base64 < "$_AGENT_KEY_FILE" | tr -d '\n')" || return 1
   [[ -n "$key" ]] || return 1
 
@@ -706,24 +715,32 @@ _sync_backstage_signing_key() {
   env_file="${REPO_ROOT}/local/backstage/.env"
   touch "$env_file" || return 1
   current="$(sed -n 's/^AGENT_TOKEN_SIGNING_KEY=//p' "$env_file")" || return 1
-  [[ "$current" != "$key" ]] || return 0
-  sed -i.bak '/^AGENT_TOKEN_SIGNING_KEY=/d' "$env_file" || return 1
-  rm -f "${env_file}.bak"
-  [[ -z "$(tail -c 1 "$env_file")" ]] || echo >> "$env_file"
-  echo "AGENT_TOKEN_SIGNING_KEY=${key}" >> "$env_file" || return 1
-  check "AGENT_TOKEN_SIGNING_KEY written to local/backstage/.env"
+  if [[ "$current" != "$key" ]]; then
+    mkdir -p "$CACHE_DIR" && touch "$pending" || return 1
+    sed -i.bak '/^AGENT_TOKEN_SIGNING_KEY=/d' "$env_file" || return 1
+    rm -f "${env_file}.bak"
+    [[ -z "$(tail -c 1 "$env_file")" ]] || echo >> "$env_file"
+    echo "AGENT_TOKEN_SIGNING_KEY=${key}" >> "$env_file" || return 1
+    check "AGENT_TOKEN_SIGNING_KEY written to local/backstage/.env"
+  fi
+  [[ -f "$pending" ]] || return 0
+
   # Compose reads .env only when it creates the container.
-  if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "backstage-backstage-1"; then
-    compose="docker compose -f ${REPO_ROOT}/local/backstage/docker-compose.yml"
-    [[ "${_provider:-kind}" == "rancher-desktop" ]] && \
-      compose="${compose} -f ${REPO_ROOT}/local/backstage/docker-compose.rancher.yml"
-    if $compose up -d --no-build backstage >/dev/null 2>&1; then
+  compose="docker compose -f ${REPO_ROOT}/local/backstage/docker-compose.yml"
+  [[ "${_provider:-kind}" == "rancher-desktop" ]] && \
+    compose="${compose} -f ${REPO_ROOT}/local/backstage/docker-compose.rancher.yml"
+  if containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null)"; then
+    if ! grep -qx "backstage-backstage-1" <<< "$containers"; then
+      rm -f "$pending"
+      return
+    elif $compose up -d --no-build backstage >/dev/null 2>&1; then
+      rm -f "$pending" || return 1
       check "Backstage restarted with AGENT_TOKEN_SIGNING_KEY"
-    else
-      warn "  Could not recreate Backstage automatically. Run:"
-      warn "    ${compose} up -d --no-build backstage"
+      return 0
     fi
   fi
+  warn "  Could not recreate Backstage automatically. Re-run this script, or run:"
+  warn "    ${compose} up -d --no-build backstage"
 }
 
 # ── Keys-only mode ────────────────────────────────────────────────────────────
@@ -2027,9 +2044,6 @@ timer_start "3a-quater. AI Gateway auth"
 info "Preparing the AI Gateway's keys and secrets..."
 _ensure_agent_signing_key || die "Could not prepare the agent token signing key. See the error above, then re-run."
 _ensure_gateway_secret || die "Could not prepare the AI Gateway's MCP secret. See the error above, then re-run."
-# Read by llm-eval-pipeline.
-_ensure_agent_token ml-platform llm-eval '["catalog_search", "get_template_params", "list_templates"]' \
-  || die "Could not issue the LLM eval's gateway token. See the error above, then re-run."
 _sync_backstage_signing_key || die "Could not pass the agent token signing key to Backstage. See the error above, then re-run."
 check "AI Gateway auth ready"
 timer_end "3a-quater. AI Gateway auth"
@@ -2601,7 +2615,7 @@ EOF
   for _a in ${_agents_kept//,/ }; do
     _token_manifests+=("${REPO_ROOT}/kubernetes/kagent/${_a}-agent.yaml")
   done
-  _ensure_agent_token kagent kagent-controller '[]' \
+  _ensure_agent_token kagent-controller '[]' \
     || die "Could not issue kagent-controller's gateway token. See the error above, then re-run."
   _ensure_manifest_tokens ${_token_manifests[@]+"${_token_manifests[@]}"} \
     || die "Could not issue the agents' gateway tokens. See the error above, then re-run."
