@@ -104,8 +104,8 @@ After onboarding, your service's contract status is visible in the **Backstage C
 1. Developer adds GET /openapi.json to their service
 2. Service deploys to K8s
 3. ArgoCD PostSync hook fetches the spec through the service's own Service
-   and sends it to POST /api/contracts/my-service/<info.version>
-4. GET /api/can-i-deploy/my-service/<info.version>
+   and sends it to POST /api/contracts/my-service
+4. GET /api/can-i-deploy/my-service/<the version the server answered>
    → logs which registered consumers are still compatible
 ```
 
@@ -573,6 +573,7 @@ Useful for CI pipelines that don't need the full MCP protocol.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `POST` | `/api/contracts/:service/:version` | `X-Api-Key` | Register contract (body: raw OpenAPI JSON/YAML) |
+| `POST` | `/api/contracts/:service` | `X-Api-Key` | Same, under the spec's `info.version` (today's date if it has none) |
 | `GET`  | `/api/contracts/:service` | none | Get latest contract (`?version=` for specific) |
 | `GET`  | `/api/contracts` | none | List all registered services |
 | `GET`  | `/api/compatibility/:provider/:consumer` | none | 200 = compatible, 409 = broken |
@@ -669,14 +670,14 @@ contractCheck:
 
 The hooks use the contract server's REST API, not `/mcp`, so they carry no gateway secret or token. `mcpServerUrl` is the server's base URL. They send no `X-Api-Key`: the platform's Helm values leave `API_KEY` unset, and if you set it the PostSync registration fails with 401.
 
-**PostSync** (after every deploy) fetches the spec through the service's own Service, trying `/openapi.json`, `/openapi.yaml`, `/api-docs` and `/swagger.json`, registers it under its `info.version` (today's date if the spec has none), and prints the `can-i-deploy` report.
+**PostSync** (after every deploy) fetches the spec through the service's own Service, trying `/openapi.json`, `/openapi.yaml`, `/api-docs` and `/swagger.json`, sends it to `POST /api/contracts/<service>`, which registers it under its `info.version` (today's date if the spec has none), and prints the `can-i-deploy` report.
 
 | Result | Hook |
 |--------|------|
 | Registered, compatible or not | Succeeds; the report is in the log |
 | No spec at any path | Succeeds, and says nothing was registered |
-| `info.version` cannot be read | Fails. Serve JSON, or block-style YAML with `info.version` on one line |
-| Registration refused or server unreachable | Fails |
+| Contract server not reachable | Succeeds, and says the contract was **NOT** registered (an install without the AI stack has no contract server) |
+| Registration refused (bad spec, API key, wrong URL) | Fails |
 
 **PreSync** (block breaking deploys):
 
@@ -891,7 +892,7 @@ Both registered versions must have different content. If you registered the same
 "Skipping" means `contractCheck.fromVersion` or `contractCheck.toVersion` is not set. "NOT CHECKED" means one of them is not registered: they must be `info.version` values, not image tags. Neither blocks the deploy.
 
 **ArgoCD contract hook fails with "could not run" or "NOT registered"**  
-The Job could not use the REST API at `contractCheck.mcpServerUrl`. Check that the contract server is up, that the namespace can reach it, and that `API_KEY` is unset.
+The Job could not use the REST API at `contractCheck.mcpServerUrl`. Check that the contract server is up, that the namespace can reach it, and that `API_KEY` is unset. An HTTP 404 from PostSync means the URL is wrong or the contract server image predates `POST /api/contracts/<service>`: rebuild it with `scripts/bootstrap-ai.sh`.
 
 **Audit log is empty after a pod restart**  
 The audit log is stored in-memory (circular buffer, 500 events). It is lost when the pod restarts. For a persistent audit trail, switch to `STORAGE_TYPE=postgres` — the audit events will then survive restarts.
