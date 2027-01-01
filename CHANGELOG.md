@@ -10,6 +10,13 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **AI Gateway console needs a login.** agentgateway is upgraded from 1.5.0 to
+  1.9.0. The console, whose API can change the gateway's config, moves off the
+  port agents use to port 15001, and the admin port is localhost-only.
+  `bootstrap-ai.sh` creates the password in the `ai-gateway-console` Secret.
+  Before this, any pod that could reach the gateway could change its config
+  without a login. Models added in the console need `/v1` at the end of their
+  LiteLLM base URL after the upgrade.
 - **MCP server hardening.**
   - The staging and prod values of the `idp`, `qa`, `contract`, `argocd` and
     `github` MCP servers no longer create ALBs. `/mcp` has no authentication, and

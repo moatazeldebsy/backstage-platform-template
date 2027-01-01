@@ -591,6 +591,7 @@ if $DESTROY; then
   # a confusing set of errors to inherit on the next install.
   kubectl delete -f "${REPO_ROOT}/local/ml-platform/ai-gateway-ingress.yaml" 2>/dev/null || true
   kubectl delete -f "${REPO_ROOT}/kubernetes/ml-platform/ai-gateway.yaml" 2>/dev/null || true
+  kubectl delete secret ai-gateway-console -n ml-platform 2>/dev/null || true
   if [[ "$DEPLOY_MODE" == "aws" ]]; then
     kubectl delete -f "${REPO_ROOT}/aws/ml-platform/mlflow.yaml" 2>/dev/null || true
   fi
@@ -1780,11 +1781,20 @@ timer_end "3a-ter. LiteLLM"
 # neither tools nor a model. See docs/design/adr-0007-ai-gateway.md.
 timer_start "3a-bis. AI Gateway"
 if [[ "$GATEWAY" == "true" ]]; then
-  info "Deploying AI Gateway (agentgateway v1.5.0) to ml-platform..."
+  info "Deploying AI Gateway (agentgateway v1.9.0) to ml-platform..."
+  # The console's login. The gateway pod mounts it, so it has to exist first.
+  # Kept as it is on a re-run, so the password doesn't change.
+  kubectl create namespace ml-platform --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  if ! kubectl get secret ai-gateway-console -n ml-platform >/dev/null 2>&1; then
+    _gwc_password="$(openssl rand -hex 16)"
+    kubectl create secret generic ai-gateway-console -n ml-platform \
+      --from-literal=password="$_gwc_password" \
+      --from-literal=htpasswd="admin:$(printf '%s' "$_gwc_password" | openssl passwd -apr1 -stdin)" >/dev/null
+    check "Secret ai-gateway-console ready"
+  fi
   kubectl apply -f "${REPO_ROOT}/kubernetes/ml-platform/ai-gateway.yaml"
-  # Admin UI ingress, local only. No AWS counterpart on purpose: an ALB in front
-  # of an unauthenticated admin interface is the pattern this branch removed from
-  # the MCP servers. On EKS the port stays reachable in-cluster and unexposed.
+  # Console ingress, local only. No AWS counterpart on purpose: the console can
+  # change the gateway's config, so on EKS it stays in-cluster.
   if [[ "$DEPLOY_MODE" == "local" ]]; then
     kubectl apply -f "${REPO_ROOT}/local/ml-platform/ai-gateway-ingress.yaml"
   fi
@@ -3217,6 +3227,7 @@ if [[ "$DEPLOY_MODE" == "aws" ]]; then
 else
   [[ "$SKIP_KAGENT"  == "false" ]] && box_row "KAgent UI             http://kagent.idp.local"
   [[ "$GATEWAY"      == "true"  ]] && box_row "AI Gateway UI         http://ai-gateway.idp.local"
+  [[ "$GATEWAY"      == "true"  ]] && box_row "  └ login             admin / password in Secret ai-gateway-console"
   [[ "$SKIP_KAGENT"  == "false" ]] && box_row "AI Assistant          http://backstage.idp.local/ai-assistant"
   [[ "$SKIP_MLFLOW"  == "false" ]] && box_row "MLflow                http://mlflow.idp.local"
   if [[ "$LANGFUSE" == "true" ]]; then
