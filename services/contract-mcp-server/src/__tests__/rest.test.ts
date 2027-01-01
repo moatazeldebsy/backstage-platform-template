@@ -183,6 +183,45 @@ describe('REST API', () => {
     });
   });
 
+  // ── POST /api/contracts/:service — version taken from the spec ────────
+
+  describe('POST /api/contracts/:service', () => {
+    const post = (target: ReturnType<typeof createApp>, body: string) =>
+      request(target).post('/api/contracts/hello-service').set('Content-Type', 'text/plain').send(body);
+
+    it('registers under the spec info.version', async () => {
+      const res = await post(app, SPEC_V2);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ registered: true, service: 'hello-service', version: '2.0.0', pathCount: 1 });
+      expect((await request(app).get('/api/contracts/hello-service?version=2.0.0')).status).toBe(200);
+    });
+
+    it('falls back to today when the spec has no version', async () => {
+      const res = await post(app, JSON.stringify({ openapi: '3.0.0', info: { title: 't' }, paths: {} }));
+      expect(res.status).toBe(200);
+      expect(res.body.version).toBe(new Date().toISOString().slice(0, 10));
+    });
+
+    it('reads a YAML spec, and keeps a numeric version as a string', async () => {
+      const res = await post(app, 'openapi: "3.0.0"\ninfo:\n  title: y\n  version: 2\npaths:\n  /ping: {}\n');
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ version: '2', pathCount: 1 });
+      expect((await request(app).get('/api/contracts/hello-service?version=2')).status).toBe(200);
+    });
+
+    it('returns 400 when the spec is invalid', async () => {
+      const res = await post(app, '{');
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBeTruthy();
+    });
+
+    it('enforces the API key', async () => {
+      const secured = createApp(await createStore(), { apiKey: 'secret-key' });
+      expect((await post(secured, SPEC_V1)).status).toBe(401);
+      expect((await post(secured, SPEC_V1).set('X-Api-Key', 'secret-key')).status).toBe(200);
+    });
+  });
+
   // ── GET /api/contracts/:service ───────────────────────────────────────
 
   describe('GET /api/contracts/:service', () => {

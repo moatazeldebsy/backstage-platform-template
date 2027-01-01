@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { register, collectDefaultMetrics, Counter, Histogram } from 'prom-client';
 import { createStore, type ContractStore } from './store.js';
 import { parseSpec, generatePactJson, generatePactTestCode, detectBreakingChanges, extractSchemaContext, generateMigrationGuide } from './generator.js';
-import { createApp, parseServicesRegistry, resolveServiceBaseUrl, assertWorkloadNamespace, assertSpecPath, findAffectedConsumers } from './app.js';
+import { createApp, parseServicesRegistry, resolveServiceBaseUrl, assertWorkloadNamespace, assertSpecPath, findAffectedConsumers, specVersionOf } from './app.js';
 import { auditLog, getAuditLog } from './audit.js';
 import { initTracing, shutdownTracing, instrumentTools } from './telemetry.js';
 import { requireGateway } from './auth.js';
@@ -532,7 +532,7 @@ function createServer(agentId: string = 'unknown') {
         }
 
         const parsed = parseSpec(found.specText);
-        const specVersion = version ?? parsed.info?.version ?? new Date().toISOString().slice(0, 10);
+        const specVersion = version ?? specVersionOf(parsed);
         const entry = await store.register(service_name, specVersion, found.specText);
 
         return {
@@ -583,7 +583,7 @@ function createServer(agentId: string = 'unknown') {
           const found = await probeServiceForSpec(serviceName, baseUrl, tryPaths, DISCOVER_PROBE_TIMEOUT_MS);
           if (!found) return { serviceName, status: 'no_spec' };
           const parsed = parseSpec(found.specText);
-          const specVersion = parsed.info?.version ?? new Date().toISOString().slice(0, 10);
+          const specVersion = specVersionOf(parsed);
           const entry = await store.register(serviceName, specVersion, found.specText);
           return { serviceName, status: 'discovered', version: specVersion, title: parsed.info?.title, paths: entry.paths };
         }
