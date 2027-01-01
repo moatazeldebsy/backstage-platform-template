@@ -28,4 +28,7 @@ regexes = [
   # the current docs hoist it into a variable, and gitleaks scans commit ranges,
   # not the working tree.
   '''local-catalog-exporter-token''',
+  # Made-up key that scripts/check-ai-gateway.sh sends to its fake upstream. It
+  # matches curl-auth-header on shape alone.
+  '''x-api-key: sk-caller\b''',
 ]
