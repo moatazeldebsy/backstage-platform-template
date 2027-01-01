@@ -31,4 +31,7 @@ regexes = [
   # Made-up key that scripts/check-ai-gateway.sh sends to its fake upstream. It
   # matches curl-auth-header on shape alone.
   '''x-api-key: sk-caller\b''',
+  # base64 of "secret-value", which agentToken.test.ts sets as an unusable signing
+  # key to check that the error doesn't print it.
+  '''AGENT_TOKEN_SIGNING_KEY = 'c2VjcmV0LXZhbHVl\b''',
 ]
