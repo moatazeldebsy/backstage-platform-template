@@ -26,6 +26,8 @@ services:
       SERVICES_REGISTRY: "${SERVICES_REGISTRY:-}"
       BREAKING_CHANGE_WEBHOOK_URL: "${BREAKING_CHANGE_WEBHOOK_URL:-}"
       API_KEY: "${API_KEY:-}"
+      # /mcp answers 503 until this is set. The REST API under /api does not need it.
+      MCP_GATEWAY_TOKEN: "${MCP_GATEWAY_TOKEN:-}"
       # Pass through AWS credentials if set via env vars (takes precedence over mounted creds)
       AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
       AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
