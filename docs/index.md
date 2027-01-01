@@ -67,5 +67,5 @@ locally and needs no cloud account.
 - [Architecture](architecture.md): system design and data flow
 - [CLI Reference](cli-reference.md): `idp` commands and flags
 - [Scripts Reference](scripts-reference.md): every `scripts/*.sh`, grouped into day-0, day-1 and day-2
-- [Design Decisions](design/adr-0001-batch-orchestration.md): ADR-0001 to ADR-0009
+- [Design Decisions](design/adr-0001-batch-orchestration.md): ADR-0001 to ADR-0011
 - [Roadmap](https://github.com/users/moatazeldebsy/projects/5): tracked as GitHub issues

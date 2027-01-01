@@ -707,7 +707,11 @@ The PreSync hook runs only in ArgoCD syncs. It needs `enabled`, `checkBreaking`,
 set -euo pipefail
 API=http://contract-mcp-server.idp.local/api
 SERVICE=my-service
-git show origin/main:openapi.json > base.json   # the spec in production (fetch main first)
+git rev-parse --verify --quiet origin/main >/dev/null || { echo "Fetch origin/main first" >&2; exit 1; }
+if ! git cat-file -e origin/main:openapi.json 2>/dev/null; then
+  echo "No openapi.json on main yet: nothing to compare"; exit 0
+fi
+git show origin/main:openapi.json > base.json   # the spec in production
 FROM=$(jq -r .info.version base.json)
 TO=$(jq -r .info.version openapi.json)
 if [ "$FROM" = "$TO" ] && ! cmp -s base.json openapi.json; then

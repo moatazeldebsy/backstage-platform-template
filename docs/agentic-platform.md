@@ -39,6 +39,11 @@ except the PR-only ones). Only Backstage can record a decision: approval-service
 requires a [decider token](agent-approvals.md#decider-token) that agents and MCP
 servers don't have. Every decision is written to the audit log.
 
+Each agent can use only the tools in its own signed token, and the name that
+approvals and the audit log record comes from that token. To add an agent, or to
+renew or revoke a token, see
+[ADR-0011](design/adr-0011-ai-gateway-agent-identity.md#operating-it).
+
 ## KAgent or LangGraph
 
 Both are available and they don't compete:
