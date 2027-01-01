@@ -290,64 +290,92 @@ describe('idp:decommission-service', () => {
   });
 
   describe('agent and gateway token', () => {
-    const run = async (name: string, type: string, entityRef = `component:default/${name}`) => {
+    // What kubectl finds: the Agent's source repo (undefined: no Agent, '': not
+    // recorded) and the namespaces that still hold a token.
+    const cluster = (agentRepo: string | undefined, tokensIn: string[] = []) =>
+      mockExecFile.mockImplementation((_cmd, args, _opts, cb) => {
+        if (args[0] === 'get') {
+          const annotations = agentRepo ? { 'idp.io/source-repo': agentRepo } : {};
+          return cb(null, { stdout: agentRepo === undefined ? '' : JSON.stringify({ metadata: { annotations } }), stderr: '' });
+        }
+        if (args[0] === 'create' && tokensIn.includes(args[args.indexOf('-n') + 1])) return cb(new Error('already exists'));
+        return cb(null, { stdout: '', stderr: '' });
+      });
+    const run = async (name = 'payments-api', entityRef = `component:default/${name}`) => {
       mockGetEntityByName.mockResolvedValue({ spec: { memberOf: ['group:default/platform-team'] } });
       mockFetchSequence([
-        { ok: true, json: { metadata: { uid: 'uid-1', annotations: {} }, spec: { type } } },
+        { ok: true, json: { metadata: { uid: 'uid-1', annotations: REPO_ANNOTATIONS } } },
+        { ok: true, status: 204 }, // DELETE repo
         { ok: true, status: 204 }, // unregister
       ]);
-      const { ctx, outputs } = makeCtx({ entityRef, action: 'archive', confirmationText: name });
+      const { ctx, outputs } = makeCtx({ entityRef, action: 'delete', confirmationText: name });
       await action.handler(ctx);
       return { ctx, summary: outputs.summary as string };
     };
     const deletes = () => mockExecFile.mock.calls.map(c => c[1]).filter(a => a[0] === 'delete');
-    const tokenLeft = () =>
-      mockExecFile.mockImplementation((_cmd, args, _opts, cb) =>
-        args[0] === 'create' ? cb(new Error('already exists')) : cb(null, { stdout: '', stderr: '' }),
-      );
 
-    it('deletes the Agent, which takes its token with it', async () => {
-      const { summary } = await run('my-agent', 'ai-agent');
+    it('deletes the Agent scaffolded into the same repo, which takes its token with it', async () => {
+      cluster('Acme/payments-api');
+      const { summary } = await run();
       expect(deletes()).toEqual([
-        ['delete', 'agents.kagent.dev', 'my-agent', '-n', 'kagent', '--ignore-not-found', '--timeout=20s'],
+        ['delete', 'agents.kagent.dev', 'payments-api', '-n', 'kagent', '--ignore-not-found', '--timeout=20s'],
       ]);
-      expect(summary).toContain("Agent 'my-agent' was deleted from KAgent.");
+      expect(summary).toContain("Agent 'payments-api' was deleted from KAgent.");
       expect(summary).not.toContain('kubectl');
     });
 
-    it.each(['cost-agent', 'kagent-controller'])('never deletes the platform\'s own %s', async name => {
-      const { ctx } = await run(name, 'ai-agent');
+    // A LangGraph app is an ai-agent too, and may share its name with an Agent.
+    it.each([
+      ['comes from another repo', 'acme/other'],
+      ['has no repo recorded', ''],
+    ])('leaves an Agent that %s, and says so', async (_case, repo) => {
+      cluster(repo, ['kagent']);
+      const { summary } = await run();
       expect(deletes()).toEqual([]);
-      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('reserved for the platform'));
+      expect(summary).toContain('kubectl delete agents.kagent.dev payments-api -n kagent');
+      expect(summary).not.toContain('was deleted from KAgent');
+      // That Agent is still using it.
+      expect(summary).not.toContain('kubectl delete secret');
     });
 
-    // An Agent of that name would be someone else's.
-    it.each([
-      ['a service', 'service', undefined],
-      ['an entity outside component:default', 'ai-agent', 'component:other/payments-api'],
-    ])('deletes no Agent for %s', async (_case, type, ref) => {
-      await run('payments-api', type, ref);
+    it.each(['cost-agent', 'kagent-controller'])('never deletes the platform\'s own %s', async name => {
+      cluster('acme/payments-api', ['kagent']);
+      const { summary } = await run(name);
       expect(deletes()).toEqual([]);
+      expect(summary).not.toContain('kubectl');
+    });
+
+    it('leaves the cluster alone for an entity outside component:default', async () => {
+      cluster('acme/payments-api');
+      await run('payments-api', 'component:other/payments-api');
+      expect(mockExecFile).not.toHaveBeenCalled();
+    });
+
+    it('claims no deletion when there is no Agent', async () => {
+      cluster(undefined);
+      const { summary } = await run();
+      expect(deletes()).toEqual([]);
+      expect(summary).not.toContain('KAgent');
     });
 
     it("says how to remove an app's token, which Backstage may not delete", async () => {
-      tokenLeft();
-      const { summary } = await run('my-app', 'service');
-      expect(deletes()).toEqual([]);
-      expect(summary).toContain('kubectl delete secret my-app-gateway-token -n services-dev');
+      cluster(undefined, ['services-dev']);
+      const { summary } = await run();
+      expect(summary).toContain('kubectl delete secret payments-api-gateway-token -n services-dev');
+      expect(summary).not.toContain('-n kagent');
     });
 
     it('says so when an agent leaves its token behind', async () => {
-      tokenLeft();
-      const { summary } = await run('my-agent', 'ai-agent');
-      expect(summary).toContain('kubectl delete secret my-agent-gateway-token -n kagent');
+      cluster('acme/payments-api', ['kagent']);
+      const { summary } = await run();
+      expect(summary).toContain('kubectl delete secret payments-api-gateway-token -n kagent');
     }, 15_000);
 
     it('warns but does not fail when the cluster does not answer', async () => {
       mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => cb(new Error('connection refused')));
-      const { ctx, summary } = await run('my-agent', 'ai-agent');
+      const { ctx, summary } = await run();
       expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('connection refused'));
-      expect(summary).toContain('kubectl delete agents.kagent.dev my-agent -n kagent');
+      expect(summary).toContain('Could not check');
     });
   });
 

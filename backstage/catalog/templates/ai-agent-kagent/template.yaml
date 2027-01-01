@@ -190,6 +190,8 @@ spec:
       action: idp:deploy-agent
       input:
         name: ${{ parameters.name }}
+        # decommission-service deletes the agent only for this repo.
+        repo: ${{ parameters.repoUrl | parseRepoUrl | pick('owner') }}/${{ parameters.repoUrl | parseRepoUrl | pick('repo') }}
         description: ${{ parameters.description }}
         model: ${{ parameters.model }}
         modelProvider: ${{ parameters.modelProvider }}

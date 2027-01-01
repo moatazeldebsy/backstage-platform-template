@@ -122,7 +122,7 @@ Base URL: `http://approval-service.idp.local` (local) · `http://approval-servic
 
 ### Decider token
 
-`POST /approvals/:id/decide`, `/consent/grant` and `/consent/revoke` require `Authorization: Bearer <DECIDER_TOKEN>`. Without it they return **401**. The other endpoints need the [service token](#service-token). The decider token's job is to make sure only Backstage can record a human decision: `idpApprovalDecision.ts` sends it along with the verified `decided_by`. Before this, anything that could reach approval-service could approve under any name. Locally that was anything on your machine, through `approval-service.idp.local`.
+`POST /approvals/:id/decide`, `/consent/grant`, `/consent/revoke` and `/agents/reset` require `Authorization: Bearer <DECIDER_TOKEN>`. Without it they return **401**. The other endpoints need the [service token](#service-token). The decider token's job is to make sure only Backstage can record a human decision: `idpApprovalDecision.ts` sends it along with the verified `decided_by`. Before this, anything that could reach approval-service could approve under any name. Locally that was anything on your machine, through `approval-service.idp.local`.
 
 | Where | What holds the token |
 |---|---|
@@ -130,7 +130,7 @@ Base URL: `http://approval-service.idp.local` (local) · `http://approval-servic
 | Backstage, local | `APPROVAL_SERVICE_DECIDER_TOKEN` in `local/backstage/.env`, passed through `docker-compose.yml` |
 | Backstage, AWS | `APPROVAL_SERVICE_DECIDER_TOKEN` from Secret `backstage-approval-service` (namespace `backstage`), via an optional `envFrom` |
 
-`bootstrap-ai.sh --adp` creates all three. It reuses an existing token, and restarts approval-service and Backstage when the value changes. It **fails closed**: if `DECIDER_TOKEN` is unset, those three endpoints return **503** rather than accepting unauthenticated calls. If Backstage has no token, it logs a warning at startup and approve/deny fails with 401.
+`bootstrap-ai.sh --adp` creates all three. It reuses an existing token, and restarts approval-service and Backstage when the value changes. It **fails closed**: if `DECIDER_TOKEN` is unset, those endpoints return **503** rather than accepting unauthenticated calls. If Backstage has no token, it logs a warning at startup and approve/deny fails with 401.
 
 ### Service token
 
@@ -245,12 +245,15 @@ consent_grants (id, user_ref, agent, scope, granted_at, expires_at, revoked_at)
 |---|---|---|---|
 | `POST` | `/consent/grant` | `{user_ref, agent, scope, expires_at?}` | 201 — the grant (upsert; re-granting un-revokes and refreshes expiry) |
 | `POST` | `/consent/revoke` | `{user_ref, agent, scope}` | the revoked grant, or 404 if none was active |
+| `POST` | `/agents/reset` | `{agent}` | `{consents, approvals}` — how many grants were revoked, and pending or unused approvals denied |
 | `GET` | `/consent/check` | `?user_ref=&agent=&scope=` | `{granted, expires_at?}` — `false` if missing, revoked, or expired |
 | `GET` | `/consent` | `?user_ref=` | `{total, grants[]}` — a user's own grants |
 
 `idp-mcp-server`'s `scaffold_service`, and `argocd-mcp-server`/`github-mcp-server`'s `sync_app` / `rollback_app` / `approve_pr`, call `GET /consent/check` immediately before their existing `requireApproval()`/policy check on a real (non-dry-run) call. Same fail-open shape as Phase 4: the check is skipped — not denied — when `APPROVAL_SERVICE_URL` is unset, or when there's no verified `userRef` (a call that didn't come through `idpAiIdentityProxy.ts`). A denial returns a structured message naming the agent, user, and scope rather than a bare error.
 
 Consent is default-deny: with no grant, the call is refused. Now that identity reaches the MCP servers ([Verified identity](#verified-identity)), this applies to every user who talks to an agent through Backstage, so each user has to allow an agent before it can act for them. They do that on **`/approvals` → Agent permissions**: pick an agent and an action (`scaffold_service`, `sync_app`, `rollback_app` or `approve_pr`), click **Allow**, and **Revoke** to take it back. The page calls `GET /api/idp-approvals/consent` and `POST /api/idp-approvals/consent/grant|revoke` (`idpApprovalDecision.ts`), which take `user_ref` from the signed-in session and add the decider token, so nobody can grant or revoke for someone else. A grant only means the agent may ask: a call the policy gates still needs a teammate's approval.
+
+Grants and approvals go by the agent's name. So that a new agent doesn't inherit what an earlier one of that name was allowed, Backstage calls `/agents/reset` before it creates an agent, and creates none if that fails. An agent created by hand needs the same call first.
 
 Consent and approval are independent gates that both apply to the same call: consent answers "did the user agree this agent may act for them", approval answers "did a human reviewer sign off on this specific action". A `[AUDIT] consent_granted` / `consent_revoked` / `consent_check_denied` line is emitted for each; `approval_requested` now also carries `user_ref` when the caller is on the identity-verified path.
 

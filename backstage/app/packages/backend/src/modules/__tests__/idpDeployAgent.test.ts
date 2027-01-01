@@ -27,9 +27,15 @@ const mockApplyAgentToken = jest.fn();
 const mockAssertAgentNameFree = jest.fn();
 const mockAssertNoAgentToken = jest.fn();
 jest.mock('../agentToken', () => ({
+  SOURCE_REPO_ANNOTATION: 'idp.io/source-repo',
   applyAgentToken: (...args: any[]) => mockApplyAgentToken(...args),
   assertAgentNameFree: (...args: any[]) => mockAssertAgentNameFree(...args),
   assertNoAgentToken: (...args: any[]) => mockAssertNoAgentToken(...args),
+}));
+
+const mockClearAgentPermissions = jest.fn();
+jest.mock('../agentPermissions', () => ({
+  clearAgentPermissions: (...args: any[]) => mockClearAgentPermissions(...args),
 }));
 
 import { createCheckAgentNameAction, createDeployAgentAction } from '../idpDeployAgent';
@@ -57,9 +63,10 @@ function succeedOn(matcher: (args: string[]) => boolean, stdout = '', stderr = '
 }
 
 describe('idp:deploy-agent', () => {
-  const action = createDeployAgentAction();
+  const action = createDeployAgentAction('http://approvals.test');
 
   beforeEach(() => {
+    mockClearAgentPermissions.mockReset().mockResolvedValue(undefined);
     mockExecFile.mockReset();
     mockApplyAgentToken.mockReset().mockResolvedValue(undefined);
     mockAssertAgentNameFree.mockReset().mockResolvedValue(undefined);
@@ -176,6 +183,37 @@ describe('idp:deploy-agent', () => {
     expect(mockApplyAgentToken).not.toHaveBeenCalled();
   });
 
+  // Consent and approvals go by name, and the name may have been in use before.
+  it('clears what an earlier agent of that name was allowed, before creating this one', async () => {
+    succeedOn(() => true, UID);
+    mockClearAgentPermissions.mockImplementation(async () => expect(created()).toBe(false));
+    await action.handler(makeCtx({ name: 'my-agent', description: 'x' }).ctx);
+    expect(mockClearAgentPermissions).toHaveBeenCalledWith('my-agent', 'http://approvals.test');
+    expect(created()).toBe(true);
+  });
+
+  it('creates no agent when that fails', async () => {
+    succeedOn(() => true, UID);
+    mockClearAgentPermissions.mockRejectedValue(new Error('approval-service is down'));
+    await expect(action.handler(makeCtx({ name: 'my-agent', description: 'x' }).ctx)).rejects.toThrow('is down');
+    expect(created()).toBe(false);
+  });
+
+  // idp:decommission-service deletes the Agent only for this repo.
+  it('records the repo on the agent, and keeps it when the tools are added', async () => {
+    succeedOn(() => true, UID);
+    await action.handler(makeCtx({ name: 'my-agent', description: 'x', repo: 'acme/my-agent' }).ctx);
+    const yamls = mockWriteSecureTempFile.mock.calls.map(c => c[2]);
+    expect(yamls).toHaveLength(2);
+    for (const yaml of yamls) expect(yaml).toContain('  annotations:\n    idp.io/source-repo: "acme/my-agent"\n');
+  });
+
+  it('refuses a repo that is not owner/repo', async () => {
+    succeedOn(() => true, UID);
+    await expect(action.handler(makeCtx({ name: 'a-b', description: 'x', repo: 'a/b"\n  x: y' }).ctx)).rejects.toThrow(/owner\/repo/);
+    expect(created()).toBe(false);
+  });
+
   it('issues no token to an agent without tools', async () => {
     succeedOn(() => true);
     const { ctx } = makeCtx({ name: 'my-agent', description: 'x', enableCatalogSearch: false, enableMetrics: false });
@@ -195,9 +233,10 @@ describe('idp:deploy-agent', () => {
 });
 
 describe('idp:check-agent-name', () => {
-  const action = createCheckAgentNameAction();
+  const action = createCheckAgentNameAction('http://approvals.test');
 
   beforeEach(() => {
+    mockClearAgentPermissions.mockReset().mockResolvedValue(undefined);
     mockAssertAgentNameFree.mockReset().mockResolvedValue(undefined);
     mockAssertNoAgentToken.mockReset().mockResolvedValue(undefined);
   });
@@ -208,9 +247,15 @@ describe('idp:check-agent-name', () => {
     expect(mockAssertNoAgentToken).toHaveBeenCalledWith('my-agent');
   });
 
-  it('refuses a taken name', async () => {
+  it('fails before anything is published when permissions cannot be cleared', async () => {
+    mockClearAgentPermissions.mockRejectedValue(new Error('approval-service is down'));
+    await expect(action.handler(makeCtx({ name: 'my-agent' }).ctx)).rejects.toThrow('is down');
+  });
+
+  it('refuses a taken name, and leaves the permissions of its agent alone', async () => {
     mockAssertAgentNameFree.mockRejectedValue(new Error('already exists'));
     await expect(action.handler(makeCtx({ name: 'taken' }).ctx)).rejects.toThrow('already exists');
+    expect(mockClearAgentPermissions).not.toHaveBeenCalled();
   });
 
   it('refuses a name with a leftover token', async () => {

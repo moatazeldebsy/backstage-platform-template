@@ -23,8 +23,11 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Only the platform team can use Backstage's Kubernetes proxy. Others lose pod
     logs in the Kubernetes tab.
 - **Decommissioning an agent removes it from the cluster.** `decommission-service`
-  deletes the KAgent Agent, and Kubernetes deletes its gateway token with it. For an
-  app, or an agent that doesn't own its token, the result says which Secret to delete.
+  deletes the KAgent Agent scaffolded into the same repo, and Kubernetes deletes its
+  gateway token with it. For anything it leaves, the result says what to delete.
+  - Before Backstage creates an agent, it clears the consent and unused approvals of
+    an earlier agent of that name. Update `approval-service` together with Backstage:
+    with an old one, scaffolding an agent fails before anything is published.
 - **AI Gateway console needs a login.** agentgateway is upgraded from 1.5.0 to
   1.9.0. The console, whose API can change the gateway's config, moves off the
   port agents use to port 15001, and the admin port is localhost-only.

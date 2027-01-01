@@ -12,9 +12,9 @@
  *    idp-services ApplicationSet keeps deploying a decommissioned service.
  * 6. Revoking the service's LiteLLM virtual key, if it has one. Template keys
  *    don't expire, so without this a decommissioned service's key stays valid.
- * 7. Deleting its KAgent Agent, if it is one. Kubernetes deletes the Agent's AI
- *    Gateway token with it. An app's token is only reported: Backstage has no
- *    right to delete Secrets.
+ * 7. Deleting the KAgent Agent scaffolded into the same repo. Kubernetes deletes
+ *    the Agent's AI Gateway token with it. An app's token is only reported:
+ *    Backstage has no right to delete Secrets.
  */
 import { createBackendModule, coreServices } from '@backstage/backend-plugin-api';
 import { scaffolderActionsExtensionPoint } from '@backstage/plugin-scaffolder-node';
@@ -25,7 +25,7 @@ import {
 } from '@backstage/integration';
 import { CatalogClient } from '@backstage/catalog-client';
 import { parseEntityRef } from '@backstage/catalog-model';
-import { agentTokenExists, deleteAgent } from './agentToken';
+import { agentTokenExists, deleteAgentOfRepo, type TokenNamespace } from './agentToken';
 import { revokeLitellmKey } from './idpProvisionLitellmKey';
 
 type CatalogLocation = { id: string; type: string; target: string };
@@ -131,13 +131,13 @@ export function resolveRepoToDecommission(
 }
 
 /**
- * Deletes the Agent `name` if `isAgent`, and returns what to tell the user about
- * it and about a gateway token that is left. Never throws: the repo and the
- * catalog entity are already gone.
+ * Deletes the Agent `name` if it was scaffolded into `repo`, and returns what to
+ * tell the user about it and about gateway tokens that are left. Never throws:
+ * the repo and the catalog entity are already gone.
  */
-async function removeAgentAndCheckToken(
+async function removeAgentAndCheckTokens(
   name: string,
-  isAgent: boolean,
+  repo: string | undefined,
   logger: { info(m: string): void; warn(m: string): void },
 ): Promise<string> {
   const notes: string[] = [];
@@ -146,36 +146,40 @@ async function removeAgentAndCheckToken(
     notes.push(message);
   };
 
-  if (isAgent) {
-    try {
-      await deleteAgent(name);
+  try {
+    const result = await deleteAgentOfRepo(name, repo);
+    if (result === 'deleted') {
       notes.push(`Agent '${name}' was deleted from KAgent.`);
       logger.info(notes[0]);
-    } catch (e: any) {
+    } else if (result === 'not-ours') {
       warn(
-        `Could not delete the agent '${name}' (${e.message}). If it should go, run: ` +
-          `kubectl delete agents.kagent.dev ${name} -n kagent`,
+        `KAgent has an agent named '${name}' that isn't recorded as coming from this repo, so it was left alone. ` +
+          `If it belongs to this service, ask the platform team to run: kubectl delete agents.kagent.dev ${name} -n kagent`,
       );
-      return notes.join(' ');
     }
-  }
 
-  const namespace = isAgent ? 'kagent' : 'services-dev';
-  try {
-    let left = await agentTokenExists(name, namespace);
-    // Kubernetes deletes an Agent's Secret a moment after the Agent.
-    for (let i = 0; isAgent && left && i < 5; i++) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      left = await agentTokenExists(name, namespace);
-    }
-    if (left) {
-      warn(
-        `Its AI Gateway token is still stored, and Backstage may not delete it. Once '${name}' no longer runs, ask the platform team to run: ` +
-          `kubectl delete secret ${name}-gateway-token -n ${namespace}`,
-      );
+    const tokenLeft = async (namespace: TokenNamespace) => {
+      let left = await agentTokenExists(name, namespace);
+      // Kubernetes deletes an Agent's Secret a moment after the Agent.
+      for (let i = 0; namespace === 'kagent' && left && i < 5; i++) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        left = await agentTokenExists(name, namespace);
+      }
+      return left;
+    };
+    // An Agent that stays still uses its token in kagent.
+    const agentStays = result === 'not-ours' || result === 'platform';
+    const namespaces: TokenNamespace[] = agentStays ? ['services-dev'] : ['services-dev', 'kagent'];
+    for (const namespace of namespaces) {
+      if (await tokenLeft(namespace)) {
+        warn(
+          `An AI Gateway token is still stored, and Backstage may not delete it. Once '${name}' no longer runs, ask the platform team to run: ` +
+            `kubectl delete secret ${name}-gateway-token -n ${namespace}`,
+        );
+      }
     }
   } catch (e: any) {
-    logger.warn(e.message);
+    warn(`Could not check the cluster for an agent or gateway token named '${name}' (${e.message}). Ask the platform team to look for both.`);
   }
   return notes.join(' ');
 }
@@ -301,7 +305,6 @@ export function createDecommissionServiceAction(options: {
       let ghOwner: string = '';
       let ghRepo: string = '';
       let litellmKeyId: string = '';
-      let entityType: string | undefined;
       let projectSlug: string | undefined;
       let managedByLocation: string = '';
 
@@ -317,9 +320,7 @@ export function createDecommissionServiceAction(options: {
         }
         const entity = (await entityResp.json()) as {
           metadata: { uid: string; annotations?: Record<string, string> };
-          spec?: { type?: string };
         };
-        entityType = entity.spec?.type;
         entityUid = entity.metadata.uid;
         originLocation =
           entity.metadata.annotations?.['backstage.io/managed-by-origin-location'] ?? '';
@@ -576,9 +577,10 @@ export function createDecommissionServiceAction(options: {
         }
       }
 
-      // Step 8: Remove the KAgent Agent and look for a leftover gateway token.
+      // Step 8: Remove the KAgent Agent and look for leftover gateway tokens.
+      // ghOwner/ghRepo is the repo this entity was verified to come from.
       const agentInfo = ownsName
-        ? await removeAgentAndCheckToken(name, entityType === 'ai-agent', ctx.logger)
+        ? await removeAgentAndCheckTokens(name, ghOwner && `${ghOwner}/${ghRepo}`, ctx.logger)
         : '';
 
       // Return summary

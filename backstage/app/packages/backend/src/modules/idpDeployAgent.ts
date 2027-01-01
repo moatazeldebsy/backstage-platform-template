@@ -1,10 +1,12 @@
-import { createBackendModule } from '@backstage/backend-plugin-api';
+import { createBackendModule, coreServices } from '@backstage/backend-plugin-api';
 import { scaffolderActionsExtensionPoint } from '@backstage/plugin-scaffolder-node';
 import { createTemplateAction } from '@backstage/plugin-scaffolder-node';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
-import { applyAgentToken, assertAgentNameFree, assertNoAgentToken } from './agentToken';
+import { clearAgentPermissions } from './agentPermissions';
+import { applyAgentToken, assertAgentNameFree, assertNoAgentToken, SOURCE_REPO_ANNOTATION } from './agentToken';
+import { resolveApprovalServiceUrl } from './idpApprovalDecision';
 import { ensureKubeconfig, kubeEnv } from './kubeconfig';
 import { writeSecureTempFile, cleanupSecureTempDir } from './secureTempFile';
 
@@ -29,7 +31,7 @@ function agentToolNames(opts: AgentTools): string[] {
 // already (ADR-0007 consolidated eight RemoteMCPServers into one and this kept
 // naming a deleted server), and nothing caught it.
 export function buildAgentYaml(
-  opts: { name: string; description: string; modelConfig: string } & AgentTools,
+  opts: { name: string; description: string; modelConfig: string; repo?: string } & AgentTools,
 ): string {
   const { name, modelConfig } = opts;
   // On one line: a line break could add YAML of its own, such as another
@@ -68,7 +70,9 @@ metadata:
   name: ${name}
   namespace: kagent
   labels:
-    backstage.io/kubernetes-id: ${name}
+    backstage.io/kubernetes-id: ${name}${opts.repo ? `
+  annotations:
+    ${SOURCE_REPO_ANNOTATION}: "${opts.repo}"` : ''}
 spec:
   type: Declarative
   description: "${description.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
@@ -103,10 +107,11 @@ function resolveModelConfig(modelProvider: string, model: string): string {
 }
 
 // The checks idp:deploy-agent makes, for a template to run before it publishes.
-export function createCheckAgentNameAction() {
+export function createCheckAgentNameAction(approvalServiceUrl?: string) {
   return createTemplateAction({
     id: 'idp:check-agent-name',
-    description: 'Fail if the name of a new KAgent Agent is reserved or taken, or has a gateway token left over.',
+    description:
+      'Fail if the name of a new KAgent Agent is reserved or taken, or has a gateway token left over. Clears what an earlier agent of that name was allowed.',
     schema: {
       input: {
         name: z => z.string().describe('Agent name'),
@@ -116,11 +121,12 @@ export function createCheckAgentNameAction() {
     async handler(ctx) {
       await assertAgentNameFree(ctx.input.name);
       await assertNoAgentToken(ctx.input.name);
+      await clearAgentPermissions(ctx.input.name, approvalServiceUrl);
     },
   });
 }
 
-export function createDeployAgentAction() {
+export function createDeployAgentAction(approvalServiceUrl?: string) {
   return createTemplateAction({
     id: 'idp:deploy-agent',
     description: 'Apply a KAgent Agent CRD to the local Kind cluster so the agent is immediately visible in the KAgent UI.',
@@ -128,6 +134,7 @@ export function createDeployAgentAction() {
       input: {
         name: z => z.string().describe('Agent name'),
         description: z => z.string().describe('Agent description'),
+        repo: z => z.string().optional().describe('owner/repo of the agent. idp:decommission-service deletes the agent only for this repo'),
         model: z => z.string().optional().describe('LLM model id — selects the ModelConfig'),
         modelProvider: z => z.string().optional().describe('Model provider (default: anthropic)'),
         enableCatalogSearch: z => z.boolean().optional().describe('Enable catalog search tool (default: true)'),
@@ -142,6 +149,10 @@ export function createDeployAgentAction() {
     async handler(ctx) {
       const name = ctx.input.name as string;
       const description = ctx.input.description as string;
+      const repo = ctx.input.repo as string | undefined;
+      if (repo !== undefined && !/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+        throw new Error(`repo must be owner/repo, not ${JSON.stringify(repo)}.`);
+      }
       const modelProvider = (ctx.input.modelProvider as string | undefined) ?? 'anthropic';
       const enableCatalogSearch = (ctx.input.enableCatalogSearch as boolean | undefined) ?? true;
       const enableMetrics = (ctx.input.enableMetrics as boolean | undefined) ?? true;
@@ -175,6 +186,8 @@ export function createDeployAgentAction() {
 
       // The agent's token carries its name, so the name must be nobody else's.
       await assertAgentNameFree(name);
+      // idp:check-agent-name does this too, but a template can leave that out.
+      await clearAgentPermissions(name, approvalServiceUrl);
 
       const kubectlWithYaml = async (args: string[], yaml: string, output: string[] = []) => {
         const { dir, filePath } = await writeSecureTempFile('agent', `${name}.yaml`, yaml);
@@ -192,7 +205,7 @@ export function createDeployAgentAction() {
       // missing and looks again only when the spec changes.
       // create, not apply: it fails if the agent has appeared since the check.
       // --save-config lets the apply below, and the team's own, remove fields.
-      const agent = { name, description, modelConfig };
+      const agent = { name, description, modelConfig, repo };
       const uid = await kubectlWithYaml(
         ['create', '--save-config'],
         buildAgentYaml({ ...agent, enableCatalogSearch: false, enableMetrics: false, enableScaffolding: false }),
@@ -229,9 +242,13 @@ export const idpDeployAgentModule = createBackendModule({
   moduleId: 'idp-deploy-agent',
   register(env) {
     env.registerInit({
-      deps: { scaffolder: scaffolderActionsExtensionPoint },
-      async init({ scaffolder }) {
-        scaffolder.addActions(createCheckAgentNameAction(), createDeployAgentAction());
+      deps: { scaffolder: scaffolderActionsExtensionPoint, config: coreServices.rootConfig },
+      async init({ scaffolder, config }) {
+        const approvalServiceUrl = resolveApprovalServiceUrl(config.getOptional('proxy.endpoints'));
+        scaffolder.addActions(
+          createCheckAgentNameAction(approvalServiceUrl),
+          createDeployAgentAction(approvalServiceUrl),
+        );
       },
     });
   },

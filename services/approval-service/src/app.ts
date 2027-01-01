@@ -4,7 +4,7 @@ import { register } from 'prom-client';
 import { checkPolicy } from './policy.js';
 import {
   createApproval, getApproval, listApprovals, decideApproval, consumeApproval, initSchema,
-  grantConsent, revokeConsent, checkConsent, listConsentGrants,
+  grantConsent, revokeConsent, checkConsent, listConsentGrants, resetAgent,
 } from './store.js';
 
 function auditLog(event: Record<string, unknown>): void {
@@ -260,6 +260,20 @@ export function createApp(opts: { deciderToken?: string; serviceToken?: string }
     }
     auditLog({ event: 'consent_revoked', user_ref, agent, scope });
     res.json(revoked);
+  });
+
+  // POST /agents/reset { agent } -> revoke every user's consent for the agent, and
+  // deny its approvals that are pending or unused. Backstage calls it before it
+  // creates an agent, whose name may have been in use before.
+  app.post('/agents/reset', decider, async (req, res) => {
+    const { agent } = req.body as { agent?: unknown };
+    if (typeof agent !== 'string' || !agent) {
+      res.status(400).json({ error: 'agent is required' });
+      return;
+    }
+    const cleared = await resetAgent(agent);
+    auditLog({ event: 'agent_reset', agent, ...cleared });
+    res.json(cleared);
   });
 
   // GET /consent/check?user_ref=&agent=&scope= -> { granted, expires_at? }

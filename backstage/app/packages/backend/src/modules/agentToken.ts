@@ -184,24 +184,35 @@ export async function assertNoAgentToken(name: string): Promise<void> {
   if (await agentTokenExists(name, 'kagent')) throw tokenExistsError(name, 'kagent');
 }
 
-/** Deletes the Agent `name`, unless it is one of the platform's own. */
-export async function deleteAgent(name: string): Promise<void> {
+/** On an Agent: the owner/repo it was scaffolded into. */
+export const SOURCE_REPO_ANNOTATION = 'idp.io/source-repo';
+
+/**
+ * Deletes the Agent `name` if it was scaffolded into `repo` (owner/repo). Any
+ * other one of that name is somebody else's. Never one of the platform's own.
+ */
+export async function deleteAgentOfRepo(
+  name: string,
+  repo: string | undefined,
+): Promise<'deleted' | 'none' | 'not-ours' | 'platform'> {
   assertDnsLabel(name);
-  if (name === CONTROLLER || PLATFORM_AGENTS.has(name)) {
-    throw new Error(`'${name}' is reserved for the platform`);
-  }
+  if (name === CONTROLLER || PLATFORM_AGENTS.has(name)) return 'platform';
   await ensureKubeconfig();
+  const agent = ['agents.kagent.dev', name, '-n', 'kagent', '--ignore-not-found'];
+  let found: string;
   try {
-    await execFileAsync(
-      'kubectl',
-      ['delete', 'agents.kagent.dev', name, '-n', 'kagent', '--ignore-not-found', '--timeout=20s'],
-      { env: kubeEnv, timeout: 30_000 },
-    );
+    const { stdout } = await execFileAsync('kubectl', ['get', ...agent, '-o', 'json'], { env: kubeEnv, timeout: 30_000 });
+    found = stdout.trim();
   } catch (e: any) {
     // No KAgent in this cluster (bootstrap-ai.sh --skip-kagent), so no Agents.
-    if (/doesn't have a resource type/.test(e.message)) return;
+    if (/doesn't have a resource type/.test(e.message)) return 'none';
     throw e;
   }
+  if (!found) return 'none';
+  const source: string | undefined = JSON.parse(found).metadata.annotations?.[SOURCE_REPO_ANNOTATION];
+  if (!repo || source?.toLowerCase() !== repo.toLowerCase()) return 'not-ours';
+  await execFileAsync('kubectl', ['delete', ...agent, '--timeout=20s'], { env: kubeEnv, timeout: 30_000 });
+  return 'deleted';
 }
 
 /**

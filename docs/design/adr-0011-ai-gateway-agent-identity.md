@@ -143,8 +143,10 @@ Backstage. App tokens have to be issued by hand.
 - An agent scaffolded by Backstage owns its token's Secret, so Kubernetes deletes
   both together. Any other agent's Secret, and an app's, stays when the agent or app
   is deleted. Scaffolding the same name again is refused until the platform team
-  deletes it. The `decommission-service` template says when one is left.
+  deletes it. The `decommission-service` template says when one is left. It deletes an
+  agent only if the agent's `idp.io/source-repo` is the service's repo.
 - Deleting the Secret doesn't revoke the token. A copy of it works until it expires:
-  see "Revoke one token".
+  see "Revoke one token". If the name is used again, such a copy also passes for the
+  new agent, so revoke the token first if it may have been copied.
 - **The user an agent acts for is still not verified.** `X-Backstage-User` can be
   forged by anything that can call an agent directly.

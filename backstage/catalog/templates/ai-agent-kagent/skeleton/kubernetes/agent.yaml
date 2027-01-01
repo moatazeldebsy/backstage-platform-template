@@ -5,6 +5,9 @@ metadata:
   namespace: kagent
   labels:
     backstage.io/kubernetes-id: ${{ values.name }}
+  annotations:
+    # Keep: decommission-service deletes the agent only for this repo.
+    idp.io/source-repo: "${{ values.githubOrg }}/${{ values.repoName }}"
 spec:
   type: Declarative
   description: "${{ values.description }}"
