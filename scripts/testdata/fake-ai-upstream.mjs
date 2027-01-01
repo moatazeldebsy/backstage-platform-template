@@ -1,9 +1,11 @@
 // Fake upstream for scripts/check-ai-gateway.sh: an MCP server on /mcp and an
-// Anthropic API on /v1/messages, on every port in PORTS. Any other path is a 404,
+// Anthropic API on /v1/messages, on every port in PORTS. Only the first port has
+// tools, because tool names must be unique across ports. Any other path is a 404,
 // so a wrong base URL fails the check. GET /requests returns the requests so far,
 // one JSON line each.
 import http from 'node:http';
 
+const ports = process.env.PORTS.split(',').map(Number);
 const requests = [];
 
 const tools = ['allowed_tool', 'forbidden_tool'].map(name => ({
@@ -15,13 +17,13 @@ const json = (res, status, body) => {
   res.end(body === undefined ? '' : JSON.stringify(body));
 };
 
-function mcp(res, msg) {
+function mcp(res, msg, port) {
   if (msg.id === undefined) return json(res, 202);
   const ok = result => json(res, 200, { jsonrpc: '2.0', id: msg.id, result });
   switch (msg.method) {
     case 'initialize':
       return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '0' } });
-    case 'tools/list': return ok({ tools });
+    case 'tools/list': return ok({ tools: port === ports[0] ? tools : [] });
     case 'tools/call': return ok({ content: [{ type: 'text', text: `ran ${msg.params.name}` }] });
     default: return ok({});
   }
@@ -53,15 +55,16 @@ function handle(req, res) {
     let msg = {};
     try { msg = JSON.parse(body || '{}'); } catch { /* recorded without a method */ }
     const h = req.headers;
+    const port = req.socket.localPort;
     requests.push(JSON.stringify({
-      path: req.url, method: msg.method, tool: msg.params?.name, authorization: h.authorization,
+      port, path: req.url, method: msg.method, tool: msg.params?.name, authorization: h.authorization,
       'x-agent-id': h['x-agent-id'], 'x-backstage-user': h['x-backstage-user'], 'x-api-key': h['x-api-key'],
     }));
     const path = req.url.split('?')[0];
-    if (path === '/mcp') return req.method === 'POST' ? mcp(res, msg) : json(res, 405, {});
+    if (path === '/mcp') return req.method === 'POST' ? mcp(res, msg, port) : json(res, 405, {});
     if (path === '/v1/messages') return messages(res, msg);
     return json(res, 404, {});
   });
 }
 
-for (const port of process.env.PORTS.split(',')) http.createServer(handle).listen(Number(port));
+for (const port of ports) http.createServer(handle).listen(port);

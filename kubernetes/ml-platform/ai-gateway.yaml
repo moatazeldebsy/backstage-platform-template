@@ -259,7 +259,8 @@ data:
         # UI, and can't call any.
         mcpAuthorization:
           rules:
-            - 'mcp.tool.name in jwt.tools'
+            # The type check matters: `in` also matches part of a string.
+            - 'type(jwt.tools) == list && mcp.tool.name in jwt.tools'
             - 'jwt.sub == "kagent-controller" && mcp.methodName == "tools/list"'
         # The console's login arrives as an Authorization header too, and must not
         # reach the backend. Agent tokens don't either: backendAuth on each target

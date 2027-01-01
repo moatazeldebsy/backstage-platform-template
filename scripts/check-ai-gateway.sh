@@ -53,10 +53,15 @@ docker network create "$NAME" >/dev/null
 # Every hostname the config names has to resolve. A target that doesn't makes
 # `initialize` hang on DNS instead of failing open.
 ALIASES=(--network-alias litellm.ml-platform.svc.cluster.local)
-for s in idp qa contract github argocd cost incident security; do
-  ALIASES+=(--network-alias "${s}-mcp-server.services-dev.svc.cluster.local")
-done
-docker run -d --name "${NAME}-up" --network "$NAME" "${ALIASES[@]}" -e PORTS=3001,4000 \
+# name host port, one line per MCP target.
+TARGETS="$(awk '/^mcp:/{f=1} f && $1=="-" && $2=="name:"{n=$3} f && $1=="host:"{h=$2} f && $1=="port:"{print n, h, $2}' "$WORK/config/config.yaml")"
+[[ -n "$TARGETS" ]] || { echo "error: no mcp.targets in $MANIFEST" >&2; exit 1; }
+PORTS=""
+while read -r _ host port; do
+  ALIASES+=(--network-alias "$host")
+  PORTS+="${port},"
+done <<< "$TARGETS"
+docker run -d --name "${NAME}-up" --network "$NAME" "${ALIASES[@]}" -e PORTS="${PORTS}4000" \
   -v "$WORK/fake-ai-upstream.mjs:/app/up.mjs:ro" node:22-alpine node /app/up.mjs >/dev/null
 
 docker run -d --name "${NAME}-gw" --network "$NAME" --user 65532:65532 --read-only \
@@ -203,6 +208,13 @@ lacks mcp-refuses-tool-in-other-session "$(mcp "$AGENT" "$(call forbidden_tool)"
   -H "mcp-session-id: $(mcp_session "$AGENT" "$OTHER")")" 'ran '
 contains mcp-no-tools-claim-runs-nothing "$(mcp_as "$AGENT" "$NO_TOOLS" "$(call forbidden_tool)")" '"error"'
 contains mcp-no-tools-claim-lists-nothing "$(mcp_as "$AGENT" "$NO_TOOLS" "$LIST")" '"tools":[]'
+# `in` also matches inside a string and the keys of a map.
+for shape in 'string "allowed_tool forbidden_tool"' 'map {"allowed_tool":true,"forbidden_tool":true}'; do
+  kind="${shape%% *}"
+  token="$(token_with "$KEY" "{\"tools\":${shape#* }}")"
+  contains "mcp-tools-not-a-list-lists-nothing $kind" "$(mcp_as "$AGENT" "$token" "$LIST")" '"tools":[]'
+  contains "mcp-tools-not-a-list-runs-nothing $kind" "$(mcp_as "$AGENT" "$token" "$(call forbidden_tool)")" '"error"'
+done
 list="$(mcp_as "$AGENT" "$CONTROLLER" "$LIST")"
 contains mcp-controller-lists-all "$list" '"allowed_tool"'
 contains mcp-controller-lists-all "$list" '"forbidden_tool"'
@@ -221,6 +233,11 @@ want mcp-cors-preflight "$(code -X OPTIONS "$AGENT/mcp" -H 'origin: http://ai-ga
 # Every MCP request upstream carries the gateway's secret, so never an agent's
 # token or the console's login. Model calls never carry it.
 want mcp-only-gateway-secret-upstream "$(upstream_requests | grep '"path":"/mcp"' | grep -vcF "\"authorization\":\"Bearer $GATEWAY_SECRET\"" || true)" 0
+# And every target got one: a session opens on all of them.
+while read -r name _ port; do
+  contains "sends-gateway-secret $name" "$(upstream_requests | grep "\"port\":$port,\"path\":\"/mcp\"" | tail -1)" \
+    "\"authorization\":\"Bearer $GATEWAY_SECRET\""
+done <<< "$TARGETS"
 lacks model-calls-lack-gateway-secret "$(upstream_requests | grep '"path":"/v1/messages"')" "$GATEWAY_SECRET"
 
 # The secret only helps if each server asks for it.
