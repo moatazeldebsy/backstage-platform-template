@@ -28,32 +28,154 @@ spec:
               value: {{ include "service-template.fullname" . | quote }}
             - name: NAMESPACE
               value: {{ .Release.Namespace | quote }}
-            - name: MCP_URL
+            - name: CONTRACT_URL
               value: {{ .Values.contractCheck.mcpServerUrl | quote }}
+            # The Service's port: the spec is fetched through the Service.
             - name: PORT
-              value: {{ .Values.service.targetPort | default 8080 | quote }}
+              value: {{ .Values.service.port | quote }}
           command: ["/bin/sh", "-c"]
           args:
             - |
-              set -e
-              echo "=== Self-describing: pulling /openapi.json from ${SERVICE_NAME} ==="
-              FETCH=$(curl -sf "${MCP_URL}/mcp" \
-                -H "Content-Type: application/json" \
-                -H "Accept: application/json, text/event-stream" \
-                -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"fetch_service_contract\",\"arguments\":{\"service_name\":\"${SERVICE_NAME}\",\"namespace\":\"${NAMESPACE}\",\"port\":${PORT}}}}" \
-                | grep '^data:' | sed 's/^data: //' || echo '{}')
-              echo "${FETCH}"
+              set -eu
+              SERVER="${CONTRACT_URL%/}"
+              BASE="http://${SERVICE_NAME}.${NAMESPACE}.svc.cluster.local:${PORT}"
+
+              echo "=== Self-describing: pulling the spec from ${BASE} ==="
+              FOUND=
+              for SPEC_PATH in /openapi.json /openapi.yaml /api-docs /swagger.json; do
+                CODE=$(curl -s --max-time 5 -o /tmp/spec -w '%{http_code}' "${BASE}${SPEC_PATH}") || CODE=000
+                echo "GET ${SPEC_PATH}: ${CODE}"
+                case "${CODE}" in 2??) FOUND="${SPEC_PATH}"; break ;; esac
+              done
+              if [ -z "${FOUND}" ]; then
+                echo "No OpenAPI spec found at ${BASE}. Nothing registered."
+                exit 0
+              fi
+
+              # info.version, read by structure: a spec has other `version` keys.
+              # Each program prints the version, prints nothing when there is none,
+              # and fails when it cannot tell.
+              cat > /tmp/json.awk <<'AWK'
+              BEGIN { RS = "\"" }
+              function wanted() { return expect && depth == 2 && key[1] == "info" && type[2] == "{" && key[2] == "version" }
+              NR == 1 { sub(/^\357\273\277/, "") }
+              instr {
+                str = str $0
+                if (match($0, /\\+$/) && RLENGTH % 2) { str = str "\""; next }
+                instr = 0
+                if (wanted()) { version = str; found = 1 }
+                last = str
+                expect = 0
+                next
+              }
+              {
+                rest = $0
+                gsub(/true|false|null|[-+0-9.eE]|[][{}:, \t\r\n]/, "", rest)
+                if (rest != "") bad = 1
+                seg = $0
+                gsub(/[ \t\r\n]/, "", seg)
+                n = split(seg, c, "")
+                for (i = 1; i <= n; i++) {
+                  if (c[i] == "{" || c[i] == "[") {
+                    if (wanted()) bad = 1
+                    depth++; type[depth] = c[i]; key[depth] = ""; expect = 0
+                  } else if (c[i] == "}" || c[i] == "]") { depth--; expect = 0 }
+                  else if (c[i] == ":") { key[depth] = last; expect = 1 }
+                  else if (c[i] == ",") expect = 0
+                  else if (wanted()) bad = 1
+                }
+                instr = 1
+                str = ""
+              }
+              END {
+                gsub(/\\\//, "/", version)
+                if (bad || depth != 0 || !instr || (found && (version == "" || version ~ /\\/))) exit 1
+                if (found) print version
+              }
+              AWK
+              # Block YAML only: a column-0 `info:` and its own `version:` line.
+              cat > /tmp/yaml.awk <<'AWK'
+              function fail() { failed = 1; exit 1 }
+              NR == 1 { sub(/^\357\273\277/, "") }
+              { sub(/\r$/, "") }
+              /^[ \t]*(#.*)?$/ { next }
+              /^---[ \t]*$/ { next }
+              { match($0, /^ */); ind = RLENGTH; line = substr($0, ind + 1) }
+              ind == 0 {
+                ininfo = 0
+                if (line ~ /^["\047]?(openapi|swagger)["\047]?[ \t]*:/) isspec = 1
+                if (line ~ /^["\047]?info["\047]?[ \t]*:/) {
+                  sub(/^[^:]*:[ \t]*/, "", line)
+                  if (line != "" && line !~ /^#/) fail()
+                  ininfo = 1; child = 0; found = 0; last_was_version = 0
+                } else if (line ~ /^[[{&*!?<]/) fail()
+                next
+              }
+              !ininfo { next }
+              !child { child = ind }
+              ind < child { fail() }
+              ind > child { if (last_was_version) fail(); next }
+              { last_was_version = 0 }
+              line ~ /^<</ { fail() }
+              line ~ /^["\047]?version["\047]?[ \t]*:([ \t]|$)/ {
+                v = line
+                sub(/^[^:]*:[ \t]*/, "", v)
+                sub(/[ \t]+$/, "", v)
+                if (v ~ /^"[^"\\]*"([ \t]+#.*)?$/) { v = substr(v, 2); sub(/".*/, "", v) }
+                else if (v ~ /^\047[^\047]*\047([ \t]+#.*)?$/) { v = substr(v, 2); sub(/\047.*/, "", v) }
+                else {
+                  sub(/[ \t]+#.*$/, "", v)
+                  if (v ~ /^["\047[{&*!|>%@`#]/ || v ~ /^(~|null|Null|NULL)$/) fail()
+                }
+                if (v == "") fail()
+                version = v; found = 1; last_was_version = 1
+              }
+              END {
+                if (failed || !isspec) exit 1
+                if (found) print version
+              }
+              AWK
+              FIRST=$(awk 'NR == 1 { sub(/^\357\273\277/, "") } NF { sub(/^[ \t]+/, ""); print substr($0, 1, 1); exit }' /tmp/spec)
+              PARSER=/tmp/yaml.awk
+              if [ "${FIRST}" = "{" ]; then PARSER=/tmp/json.awk; fi
+              if ! VERSION=$(awk -f "${PARSER}" /tmp/spec); then
+                echo "FAILED: cannot read info.version from ${FOUND}. Nothing registered."
+                echo "Serve the spec as JSON, or as block-style YAML with info.version on one line."
+                exit 1
+              fi
+              if [ -z "${VERSION}" ]; then
+                VERSION=$(date -u +%Y-%m-%d)
+                echo "The spec has no info.version; using today's date."
+              fi
+              case "${VERSION}" in
+                .|..) echo "FAILED: \"${VERSION}\" cannot be used as a version. Nothing registered."; exit 1 ;;
+              esac
+              # Percent-encode every byte: the version is one URL path segment.
+              ENCODED=$(printf '%s' "${VERSION}" | od -An -v -tx1 | tr -d '\n' | sed 's/ \([0-9a-f][0-9a-f]\)/%\1/g; s/ //g')
 
               echo ""
-              echo "=== Self-testing: compatibility report for ${SERVICE_NAME} ==="
-              REPORT=$(curl -sf "${MCP_URL}/mcp" \
-                -H "Content-Type: application/json" \
-                -H "Accept: application/json, text/event-stream" \
-                -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_compatibility_report\",\"arguments\":{\"service_name\":\"${SERVICE_NAME}\"}}}" \
-                | grep '^data:' | sed 's/^data: //' || echo '{}')
-              echo "${REPORT}"
+              echo "=== Registering ${SERVICE_NAME} version ${VERSION} ==="
+              : > /tmp/resp
+              CODE=$(curl -s --max-time 30 -o /tmp/resp -w '%{http_code}' -X POST \
+                "${SERVER}/api/contracts/${SERVICE_NAME}/${ENCODED}" \
+                -H 'Content-Type: text/plain' --data-binary @/tmp/spec) || CODE=000
+              cat /tmp/resp; echo
+              if [ "${CODE}" != 200 ] || ! grep -q '"registered":true' /tmp/resp; then
+                echo "FAILED: the contract was NOT registered (HTTP ${CODE} from ${SERVER})."
+                exit 1
+              fi
+
               echo ""
-              echo "=== Contract check complete ==="
+              echo "=== Self-testing: compatibility report for ${SERVICE_NAME} ${VERSION} ==="
+              : > /tmp/resp
+              CODE=$(curl -s --max-time 30 -o /tmp/resp -w '%{http_code}' \
+                "${SERVER}/api/can-i-deploy/${SERVICE_NAME}/${ENCODED}") || CODE=000
+              cat /tmp/resp; echo
+              case "${CODE}" in
+                200) echo "Compatible with the registered consumers." ;;
+                409) echo "Not compatible with every consumer (already deployed; nothing was blocked)." ;;
+                *) echo "The report is not available (HTTP ${CODE}). The contract is registered." ;;
+              esac
 
 {{- if .Values.contractCheck.checkBreaking }}
 ---
@@ -83,7 +205,7 @@ spec:
           env:
             - name: SERVICE_NAME
               value: {{ include "service-template.fullname" . | quote }}
-            - name: MCP_URL
+            - name: CONTRACT_URL
               value: {{ .Values.contractCheck.mcpServerUrl | quote }}
             - name: FROM_VERSION
               value: {{ .Values.contractCheck.fromVersion | default "" | quote }}
@@ -92,37 +214,39 @@ spec:
           command: ["/bin/sh", "-c"]
           args:
             - |
+              set -eu
               if [ -z "${FROM_VERSION}" ] || [ -z "${TO_VERSION}" ]; then
                 echo "FROM_VERSION or TO_VERSION not set — skipping breaking change check"
                 exit 0
               fi
+              # Both go into a JSON string below.
+              case "${FROM_VERSION}${TO_VERSION}" in
+                *[\"\\[:cntrl:]]*) echo "The check could not run: a version contains a quote, backslash or control character."; exit 1 ;;
+              esac
+              SERVER="${CONTRACT_URL%/}"
 
               echo "=== PreSync: checking breaking changes ${SERVICE_NAME} v${FROM_VERSION} → v${TO_VERSION} ==="
-              RESULT=$(curl -sf "${MCP_URL}/mcp" \
-                -H "Content-Type: application/json" \
-                -H "Accept: application/json, text/event-stream" \
-                -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"detect_breaking_changes\",\"arguments\":{\"service_name\":\"${SERVICE_NAME}\",\"from_version\":\"${FROM_VERSION}\",\"to_version\":\"${TO_VERSION}\"}}}" \
-                | grep '^data:' | sed 's/^data: //')
+              : > /tmp/resp
+              CODE=$(curl -s --max-time 30 -o /tmp/resp -w '%{http_code}' -X POST "${SERVER}/api/breaking-changes" \
+                -H 'Content-Type: application/json' \
+                -d "{\"service_name\":\"${SERVICE_NAME}\",\"from_version\":\"${FROM_VERSION}\",\"to_version\":\"${TO_VERSION}\"}") || CODE=000
+              cat /tmp/resp; echo
 
-              echo "${RESULT}"
-
-              # apk add python3 for JSON parsing
-              apk add --no-cache python3 -q 2>/dev/null || true
-              BREAKING=$(echo "${RESULT}" | python3 -c "
-              import sys, json
-              try:
-                d = json.load(sys.stdin)
-                t = json.loads(d.get('result',{}).get('content',[{}])[0].get('text','{}'))
-                print(len(t.get('breaking',[])))
-              except:
-                print(0)
-              " 2>/dev/null || echo "0")
-
-              if [ "${BREAKING}" -gt 0 ]; then
-                echo ""
-                echo "BLOCKED: ${BREAKING} breaking change(s) detected. Fix API before deploying."
+              if [ "${CODE}" = 422 ]; then
+                echo "BLOCKED: breaking change(s) detected. Fix the API before deploying."
                 exit 1
               fi
-              echo "PASSED: No breaking changes — safe to deploy."
+              if [ "${CODE}" = 200 ] && grep -q '"breaking":\[\]' /tmp/resp; then
+                echo "PASSED: No breaking changes — safe to deploy."
+                exit 0
+              fi
+              # A wrong URL also answers 404, so match the server's own message.
+              if [ "${CODE}" = 404 ] && grep -q '"error":"Version .* not found"' /tmp/resp; then
+                echo "NOT CHECKED: a version is not registered yet (see above), so there is nothing to compare."
+                echo "The deploy continues WITHOUT a breaking-change check."
+                exit 0
+              fi
+              echo "The check could not run (HTTP ${CODE} from ${SERVER}). Not deploying unchecked."
+              exit 1
 {{- end }}
 {{- end }}
