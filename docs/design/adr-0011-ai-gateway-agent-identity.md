@@ -53,9 +53,14 @@ Model calls are unchanged: they carry a LiteLLM key
 
 ## Operating it
 
-**Add an agent.** Scaffold it from Backstage, or put its manifest in
-`kubernetes/kagent/` with `headersFrom` naming `<agent>-gateway-token`, as the
-others do, and run `bootstrap-ai.sh`. The Agent must be in the `kagent` namespace.
+**Add an agent.** Scaffold it from Backstage. Or, to ship it with the platform:
+
+1. Put its manifest in `kubernetes/kagent/<name>-agent.yaml`, in the `kagent`
+   namespace, with `headersFrom` naming `<agent>-gateway-token` as the others do.
+2. Add `<name>` to `AGENTS_ALL` in `scripts/bootstrap-ai.sh` and the Agent's name to `PLATFORM_AGENTS` in
+   `agentToken.ts`, which reserves the name.
+3. Run `bootstrap-ai.sh --agents <list>` with the new agent in the list. Platform
+   agents missing from the list are removed.
 
 **Change an agent's tools.** Edit `toolNames` and run `bootstrap-ai.sh`. The token
 lists the tools, so editing the Agent alone doesn't grant one.
@@ -81,7 +86,10 @@ TOKEN="$(./scripts/agent-token.sh issue "app:$APP" catalog_search get_service_me
 kubectl delete secret "$APP-gateway-token" -n services-dev --ignore-not-found
 printf 'Bearer %s' "$TOKEN" | kubectl create secret generic "$APP-gateway-token" \
   -n services-dev --from-file=authorization=/dev/stdin
+kubectl label secret "$APP-gateway-token" -n services-dev idp.io/gateway-auth=true
 ```
+
+The label lets `bootstrap-ai.sh --destroy` find it.
 
 Then restart the app. One deployed before this change also needs the current
 `src/mcp_tools.py` and the `MCP_GATEWAY_AUTHORIZATION` entry in its Helm values,
@@ -125,6 +133,9 @@ Backstage. App tokens have to be issued by hand.
   the new images are out, `/mcp` on the old ones stays open.
 - MCP servers in staging and prod refuse every `/mcp` call, because the gateway only
   targets `services-dev`.
+- Anyone who can create or edit Agents in `kagent` can use any agent's token,
+  because an Agent can name any Secret in its namespace. Treat that right like the
+  signing key.
 - Agents outside the `kagent` namespace get no tools. `bootstrap-ai.sh` names them.
 - Only the platform team can use Backstage's Kubernetes proxy, which acts with
   Backstage's own rights. Everyone else loses pod logs in the Kubernetes tab, and

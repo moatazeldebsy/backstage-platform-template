@@ -65,6 +65,24 @@ describe('idp:deploy-mcp-server', () => {
     expect(mockWriteSecureTempFile).not.toHaveBeenCalled();
   });
 
+  // The manifest is applied in kagent, where an extra document could be an Agent
+  // that uses another agent's token.
+  it.each([
+    ['name', 'my-mcp\n---\nkind: Agent'],
+    ['repoName', 'repo\n---\nkind: Agent'],
+    ['repoOwner', 'acme\n---\nkind: Agent'],
+    ['imageTag', 'latest\n---\nkind: Agent'],
+    ['imageTag', 'latest\n    secretRefs: [agent-token-signing-key]'],
+    ['commitSha', 'a\n---\nb'],
+    ['port', '3001\n---'],
+  ])('refuses %s %j before applying anything', async (field, value) => {
+    succeedOn(() => true);
+    const { ctx } = makeCtx({ name: 'my-mcp', repoOwner: 'acme', [field]: value });
+    await expect(action.handler(ctx)).rejects.toThrow(/^Invalid /);
+    expect(mockWriteSecureTempFile).not.toHaveBeenCalled();
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
   it('applies the CRD via execFile with an args array, not a shell string', async () => {
     succeedOn(() => true);
 

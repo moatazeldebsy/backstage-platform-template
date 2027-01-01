@@ -20,6 +20,8 @@ jest.mock('../secureTempFile', () => ({
   cleanupSecureTempDir: (...args: any[]) => mockCleanupSecureTempDir(...args),
 }));
 
+import * as YAML from 'yaml';
+
 import { createRunTrainingJobAction } from '../idpRunTrainingJob';
 
 function makeCtx(input: Record<string, unknown>) {
@@ -66,6 +68,36 @@ describe('idp:run-training-job', () => {
     const { ctx } = makeCtx({ name: 'my-experiment', experimentName: 'exp-1' });
     await expect(action.handler(ctx)).rejects.toThrow('Cannot reach the Kubernetes cluster: connection refused');
     expect(mockWriteSecureTempFile).not.toHaveBeenCalled();
+  });
+
+  // The manifest is applied in ml-platform, next to the AI Gateway's secrets.
+  it.each([
+    ['name', 'exp\n---\nkind: Pod'],
+    ['framework', 'sklearn")\nimport os #'],
+    ['framework', 'constructor'],
+    ['pythonVersion', '3.11-slim\n          envFrom: []#'],
+  ])('refuses %s %j before applying anything', async (field, value) => {
+    const { ctx } = makeCtx({ name: 'my-experiment', experimentName: 'exp-1', [field]: value });
+    await expect(action.handler(ctx)).rejects.toThrow(`Invalid ${field}`);
+    expect(mockWriteSecureTempFile).not.toHaveBeenCalled();
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['job', 'workflow'])('keeps any experiment name inside its own value (%s)', async backend => {
+    if (backend === 'workflow') delete process.env.IDP_TRAINING_BACKEND;
+    mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: any, cb: any) => cb(null, { stdout: '', stderr: '' }));
+    const experimentName = 'My "best" run\n---\nkind: Pod';
+    const { ctx } = makeCtx({ name: 'my-experiment', experimentName });
+    await action.handler(ctx);
+
+    const docs = YAML.parseAllDocuments(mockWriteSecureTempFile.mock.calls[0][2]).map(d => d.toJS());
+    expect(docs.map(d => d.kind)).toEqual(['ConfigMap', backend === 'job' ? 'Job' : 'Workflow']);
+    const values =
+      backend === 'job' ? docs[1].spec.template.spec.containers[0].env : docs[1].spec.arguments.parameters;
+    expect(values).toContainEqual({
+      name: backend === 'job' ? 'MLFLOW_EXPERIMENT_NAME' : 'experiment-name',
+      value: experimentName,
+    });
   });
 
   it('submits the Job manifest via execFile with an args array, not a shell string', async () => {

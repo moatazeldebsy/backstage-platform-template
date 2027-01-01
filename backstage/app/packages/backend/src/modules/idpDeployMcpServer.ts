@@ -4,6 +4,7 @@ import { createTemplateAction } from '@backstage/plugin-scaffolder-node';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
+import { assertInput, DNS_LABEL, IMAGE_TAG } from './inputChecks';
 import { ensureKubeconfig, kubeEnv } from './kubeconfig';
 import { writeSecureTempFile, cleanupSecureTempDir } from './secureTempFile';
 
@@ -87,6 +88,16 @@ export function createDeployMcpServerAction() {
       const explicitTag = (ctx.input.imageTag as string | undefined)?.trim();
       const commitSha = (ctx.input.commitSha as string | undefined)?.trim();
       const imageTag = explicitTag || (commitSha ? commitSha.slice(0, 8) : 'latest');
+
+      // All of these go into a manifest that is applied in kagent, where an extra
+      // document could be an Agent that uses another agent's token.
+      assertInput('name', name, DNS_LABEL);
+      assertInput('repoName', repoName, /^[A-Za-z0-9._-]+$/);
+      if (repoOwner) assertInput('repoOwner', repoOwner, /^[A-Za-z0-9-]+$/);
+      if (commitSha) assertInput('commitSha', commitSha, /^[0-9a-f]+$/);
+      assertInput('imageTag', imageTag, IMAGE_TAG);
+      if (!Number.isInteger(port)) throw new Error(`Invalid port ${JSON.stringify(port)}: it must be a whole number.`);
+
       if (!explicitTag && !commitSha) {
         ctx.logger.warn(
           'No imageTag or commitSha supplied — falling back to :latest, which is mutable. ' +
