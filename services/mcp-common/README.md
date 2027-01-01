@@ -2,8 +2,9 @@
 
 The source of truth for code that every MCP server carries a copy of.
 
-Right now that is one file: `src/telemetry.ts`, the OpenTelemetry + Prometheus
-setup shared by all eight servers.
+Two files, both shared by all eight servers: `src/telemetry.ts`, the
+OpenTelemetry + Prometheus setup, and `src/auth.ts`, the check that accepts
+`/mcp` calls only from the AI Gateway.
 
 ## Why copies at all
 
@@ -15,9 +16,9 @@ machinery than one 289-line file justifies.
 
 So the copies stay, and CI makes divergence impossible instead.
 
-## Changing telemetry.ts
+## Changing a shared file
 
-Edit **`services/mcp-common/src/telemetry.ts`**, then:
+Edit it in **`services/mcp-common/src/`**, then:
 
 ```bash
 ./scripts/sync-mcp-common.sh

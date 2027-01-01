@@ -62,6 +62,14 @@ env:
       secretKeyRef:
         name: github-mcp-server-token
         key: token
+  # Shared secret the AI Gateway sends on /mcp. Optional so the pod starts
+  # without it; /mcp then answers 503.
+  - name: MCP_GATEWAY_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: mcp-gateway-auth
+        key: MCP_GATEWAY_TOKEN
+        optional: true
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true

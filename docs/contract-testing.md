@@ -89,7 +89,7 @@ After onboarding, your service's contract status is visible in the **Backstage C
 | KAgent UI | http://kagent.idp.local | Chat with `contract-assistant` |
 | Backstage AI Assistant | http://backstage.idp.local/ai-assistant | Same agent, inside Backstage |
 | Backstage Templates | http://backstage.idp.local/create | Scaffold a Pact test project |
-| MCP endpoint | http://contract-mcp-server.idp.local/mcp | Direct JSON-RPC tool calls |
+| MCP endpoint | http://ai-gateway.idp.local/mcp | JSON-RPC tool calls through the AI Gateway, with a token ([setup](#mcp-tool-reference)) |
 | REST API | http://contract-mcp-server.idp.local/api | Team-friendly HTTP API |
 | Health | http://contract-mcp-server.idp.local/healthz | Storage type + discovery mode |
 | Metrics | http://contract-mcp-server.idp.local/metrics | Prometheus counters + histograms |
@@ -337,14 +337,34 @@ The test code is a production-ready starting point. You should:
 
 ## MCP Tool Reference
 
-All tools are callable via `POST /mcp` (JSON-RPC 2.0, `Accept: application/json, text/event-stream`).
+All tools are callable via `POST /mcp` (JSON-RPC 2.0, `Accept: application/json, text/event-stream`) on the AI Gateway. `contract-mcp-server` accepts `/mcp` only from the gateway.
+
+Issue a token that names the tools you want to call, then open an MCP session. The examples below reuse `$TOKEN` and `$SESSION`.
+
+```bash
+TOKEN=$(./scripts/agent-token.sh issue my-editor \
+  fetch_service_contract auto_discover_contracts register_contract get_contract list_contracts \
+  generate_contract_tests validate_compatibility detect_breaking_changes \
+  get_compatibility_report)
+
+SESSION=$(curl -s -D - -o /dev/null http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+    "protocolVersion":"2025-06-18","capabilities":{},
+    "clientInfo":{"name":"curl","version":"1.0"}
+  }}' | tr -d '\r' | awk 'tolower($1)=="mcp-session-id:"{print $2}')
+```
 
 ### `fetch_service_contract`
 
 Pull `/openapi.json` from a running service and auto-register it as a contract.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -362,7 +382,9 @@ Response includes: `paths[]`, `schemas{}` (per-operation parameters + requestBod
 Scan every service in a namespace and register all that expose `/openapi.json`.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -381,7 +403,9 @@ Manually push an OpenAPI spec (JSON or YAML string).
 
 ```bash
 SPEC=$(cat openapi.json | jq -Rs .)
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{
@@ -399,7 +423,9 @@ Fires the breaking-change webhook automatically if a previous version exists and
 Retrieve a stored contract. Returns the full spec **plus a `schemas` field** with per-operation context (parameters, requestBody, response examples) for AI agent consumption.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -447,7 +473,9 @@ Response shape:
 List all registered services and their available versions.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_contracts","arguments":{}}}' \
@@ -461,7 +489,9 @@ curl -s http://contract-mcp-server.idp.local/mcp \
 Generate Pact consumer tests from a registered provider spec.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -482,7 +512,9 @@ Returns:
 Check if a provider's current spec satisfies all paths expected by a consumer (both must be registered).
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -500,7 +532,9 @@ Returns: `compatible: true/false`, `missingPaths`, and a human-readable verdict.
 Compare two versions of a service spec. Detects: `path_removed`, `method_removed`, `required_param_added`.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -518,7 +552,9 @@ Returns: `{ breaking: [{type, path, method, detail}], nonBreaking: [...], summar
 Full consumer/provider compatibility matrix: every registered service checked as a potential consumer.
 
 ```bash
-curl -s http://contract-mcp-server.idp.local/mcp \
+curl -s http://ai-gateway.idp.local/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: $SESSION" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -571,14 +607,17 @@ To use the contract testing tools directly from Claude Desktop or any MCP-compat
 {
   "mcpServers": {
     "contract-testing": {
-      "url": "http://contract-mcp-server.idp.local/mcp",
-      "transport": "streamable-http"
+      "url": "http://ai-gateway.idp.local/mcp",
+      "transport": "streamable-http",
+      "headers": { "Authorization": "Bearer <token>" }
     }
   }
 }
 ```
 
-Add this to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS). After restarting Claude Desktop, the 13 tools appear automatically and you can use them in any conversation: *"use register_contract to register this OpenAPI spec for payments-api v2.0.0: ..."*
+Replace `<token>` with the output of `./scripts/agent-token.sh issue <name> <tool>...`, naming every tool the client should use.
+
+Add this to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS). After restarting Claude Desktop, the tools your token names appear automatically and you can use them in any conversation: *"use register_contract to register this OpenAPI spec for payments-api v2.0.0: ..."*
 
 **Note:** Always set `Accept: application/json, text/event-stream` for raw MCP calls. Without it the StreamableHTTP transport returns 406.
 

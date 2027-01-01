@@ -12,6 +12,7 @@ import { parseSpec, generatePactJson, generatePactTestCode, detectBreakingChange
 import { createApp, parseServicesRegistry, resolveServiceBaseUrl, assertWorkloadNamespace, assertSpecPath, findAffectedConsumers } from './app.js';
 import { auditLog, getAuditLog } from './audit.js';
 import { initTracing, shutdownTracing, instrumentTools } from './telemetry.js';
+import { requireGateway } from './auth.js';
 
 const PORT = parseInt(process.env.PORT ?? '3003', 10);
 const K8S_API = process.env.K8S_API ?? 'https://kubernetes.default.svc';
@@ -831,7 +832,7 @@ app.get('/metrics', async (_req, res) => {
   res.end(await register.metrics());
 });
 
-app.post('/mcp', express.json(), async (req, res) => {
+app.post('/mcp', requireGateway, express.json(), async (req, res) => {
   const agentId = (req.get('x-agent-id') ?? req.get('user-agent') ?? 'unknown').slice(0, 64);
   const srv = createServer(agentId);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });

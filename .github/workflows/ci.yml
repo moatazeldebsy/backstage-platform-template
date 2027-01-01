@@ -841,7 +841,7 @@ jobs:
       # the old check and it had a gap: it passed when every copy was edited the
       # same way and mcp-common was left behind, which is exactly what happens
       # when someone runs a find-and-replace across services/.
-      - name: Check telemetry.ts copies against mcp-common
+      - name: Check shared file copies against mcp-common
         run: ./scripts/sync-mcp-common.sh --check
 
   # telemetry.ts is guarded above, but the Prometheus metric *declarations* live
