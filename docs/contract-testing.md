@@ -675,6 +675,7 @@ The hooks use the contract server's REST API, not `/mcp`, so they carry no gatew
 | Result | Hook |
 |--------|------|
 | Registered, compatible or not | Succeeds; the report is in the log |
+| Registered, but the version has characters other than letters, digits and `._+-` | Succeeds, and says the report was skipped |
 | No spec at any path | Succeeds, and says nothing was registered |
 | Contract server not reachable | Succeeds, and says the contract was **NOT** registered (an install without the AI stack has no contract server) |
 | Registration refused (bad spec, API key, wrong URL) | Fails |

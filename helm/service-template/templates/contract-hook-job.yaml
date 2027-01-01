@@ -69,9 +69,10 @@ spec:
                 exit 1
               fi
 
-              VERSION=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' /tmp/resp)
+              # The version comes from the spec and goes into a URL: take only a safe one.
+              VERSION=$(sed -n 's/.*"version":"\([A-Za-z0-9][A-Za-z0-9._+-]*\)".*/\1/p' /tmp/resp)
               if [ -z "${VERSION}" ]; then
-                echo "Registered, but the answer names no version, so there is no compatibility report."
+                echo "Registered, but the version cannot be put in a URL, so there is no compatibility report."
                 exit 0
               fi
               echo ""
