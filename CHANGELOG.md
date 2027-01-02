@@ -22,6 +22,10 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     Deploy the new contract server first. A PreSync check that can't run now fails.
   - Only the platform team can use Backstage's Kubernetes proxy. Others lose pod
     logs in the Kubernetes tab.
+- **Dependency alerts.** Patched `node-forge`, `ws`, `js-yaml`, `glob`, `minimatch`,
+  `@grpc/grpc-js`, `semver` and `ip-address` across Backstage, the Node services, the
+  docs site and the templates. `tar` 7.x and `html-minifier-terser` remain as accepted
+  risks; see `SECURITY.md`.
 - **Decommissioning an agent removes it from the cluster.** `decommission-service`
   deletes the KAgent Agent scaffolded into the same repo, and Kubernetes deletes its
   gateway token with it. For anything it leaves, the result says what to delete.
