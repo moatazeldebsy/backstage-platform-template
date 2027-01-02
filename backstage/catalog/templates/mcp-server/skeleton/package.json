@@ -31,9 +31,9 @@
       "argparse": "^2.0.1"
     },
     "qs": "^6.16.1",
-    "glob": "^14.0.6",
+    "glob": "^15.0.14",
     "test-exclude": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     }
   }
 }

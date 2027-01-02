@@ -13,8 +13,8 @@
     "typescript": "^5.4.0"
   },
   "overrides": {
-    "minimatch@^10.2.2": "^11.0.1",
-    "glob": "^14.0.2"
+    "minimatch@^10.2.2": "^11.0.25",
+    "glob": "^15.0.14"
   },
   "dependencies": {
     "cross-spawn": "^7.1.2"
